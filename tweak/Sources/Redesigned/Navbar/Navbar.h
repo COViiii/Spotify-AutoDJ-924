@@ -1,0 +1,120 @@
+// The redesign's navbar: the glass tab bar (TabBar.x) over Spotify's own, composed from its own list
+// (Navbar.x, NavbarLayout.m), which the redesign keeps apart from the native look's: an ordered list of
+// entries, each a dictionary. An entry with a URI is a tab of the mod's own; one without names
+// one of Spotify's, by the label under its icon. No list at all is Spotify's order, all shown.
+#import <UIKit/UIKit.h>
+
+#define SGRKeyNavbar @"spotifyglass.redesign.navbar"
+// Icons only on the glass bar. Off unless set; applies as soon as the bar lays out again.
+#define SGRKeyNavbarHideLabels @"spotifyglass.redesign.navbar.hideLabels"
+// The pages fade to black under the glass bar (TabBar.x, SGRBarFade). On until switched off; applies as soon as the bar
+// lays out again. Off, Spotify's own fade stays hidden too: no fade at all.
+#define SGRKeyTabBarFade @"spotifyglass.redesign.tabbar.fade"
+// Spotify's glyphs on the glass bar drawn as SF Symbols (TabBar.x, appleSymbols). Off until switched on; applies as soon as
+// the bar is refreshed. The capsule bar below iOS 26 keeps Spotify's glyphs: it learns its images from the live icon views.
+#define SGRKeyTabBarAppleIcons @"spotifyglass.redesign.tabbar.appleIcons"
+
+extern NSString *const SGRNavbarID;      // NSString, the entry's identity
+extern NSString *const SGRNavbarTitle;   // NSString, the name in the settings list and under the icon
+extern NSString *const SGRNavbarURI;     // NSString, the mod's own tabs only: what a tap opens
+extern NSString *const SGRNavbarIcon;    // NSString, an SPTEncoreIcon class method such as "podcasts", or an SF Symbol;
+                                         // on one of Spotify's tabs, the icon that replaces its glyph
+extern NSString *const SGRNavbarIconSet; // NSString, SGTabIconSetSymbols when the icon is an SF Symbol; none is Encore
+extern NSString *const SGRNavbarCustomTitle; // NSString, one of Spotify's tabs only: the name that replaces its label
+// The name under a tab: the custom one on one of Spotify's tabs that has one, else SGRNavbarTitle.
+NSString *SGRNavbarShownTitle(NSDictionary *entry);
+// The entry of the bar's list that carries the rename and icon of one of Spotify's tabs, found by the label it is
+// named after. Nil with the custom bar off, or when the list does not name the tab.
+NSDictionary *SGRNavbarStockEntry(NSString *ident);
+extern NSString *const SGRNavbarHidden;  // NSNumber
+NSArray<NSDictionary *> *SGRNavbarLayout(void);
+void SGRSetNavbarLayout(NSArray<NSDictionary *> *layout);
+// The entries of the bar's list for Spotify's tabs that the user renamed or gave an icon. Cached until
+// SGRSetNavbarLayout; main thread only.
+NSArray<NSDictionary *> *SGRNavbarOwnedStock(void);
+// The tabs set apart at the trailing end of the bar (Split tabs): a list of entries of their own, apart from
+// SGRNavbarLayout's. A tab of the mod's own here is independent of the bar's; one of Spotify's can stand in one
+// place only, so it leaves the bar's list while it is here.
+NSArray<NSDictionary *> *SGRNavbarSplit(void);
+// The split tabs the bar shows: the list, or below iOS 26 its last one alone (the capsule bar's one round button).
+NSArray<NSDictionary *> *SGRNavbarSplitShown(void);
+void SGRSetNavbarSplit(NSArray<NSDictionary *> *split);
+// The split tabs as they were stored before they had a list of their own (.split, the identities of entries of the
+// bar's list) moved over to that list, once: when .split is there and the list is not. Run at launch, so a settings
+// backup from before, which an import writes back before it restarts, is moved over too.
+void SGRMigrateNavbarSplit(void);
+// Spotify's own tabs in Spotify's order, as Navbar.x last saw them on the bar.
+NSArray<NSString *> *SGRNavbarStock(void);
+void SGRSetNavbarStock(NSArray<NSString *> *stock);
+// What a tab of the mod's own opens: its URI as typed or pasted, share links made spotify: URIs, and
+// the URIs of presets that never opened (spotify:collection:playlists, up to 0.20) moved to the ones
+// that replaced them, so a tab saved back then works without being added again.
+NSURL *SGRNavbarTabURL(NSString *uri);
+
+// Navbar.x, called from the tab bar's layout passes in TabBar.x.
+void SGRComposeTabBar(UIView *tabBar);
+void SGRLogTabBarRow(UIView *tabBar);
+// Lays the bar out again after the Navbar page changes something, so it does not wait for a touch.
+void SGRRefreshTabBar(void);
+
+// YES below iOS 26 when the redesign is on: the tab bar is then TabBarLegacy.x's capsule, drawn on a plain blur or on
+// legacy glass by the Legacy Liquid Glass switch, not TabBar.x's system bar. Decided once, at launch.
+BOOL SGRLegacyTabBarOn(void);
+// On that bar the split tab joins the capsule while the bar is expanded when the bar has this many tabs or fewer
+// (the split one counted), and stands on its round button only while it is minimized.
+#define SGRLegacyFoldLimit 3
+// TabBarLegacy.x's own minimized bar, the same three as below for the capsule bar: TabBar.x's functions hand over
+// to them where SGRLegacyTabBarOn() says that bar is the one in place. SGRLegacyApplyTabBarMinimized makes the change
+// at once; SGRSetTabBarMinimized decides when it is made, for both bars.
+BOOL SGRLegacyTabBarMinimized(void);
+BOOL SGRLegacyNowPlayingHeld(void);
+void SGRLegacyApplyTabBarMinimized(BOOL minimized, BOOL animated);
+CGRect SGRLegacyTabBarInlineSlot(UIView *host, CGFloat height);
+
+// TabBarRoom.m, the same for both bars. The hold on Spotify's Home that opens Mod Settings, added once.
+void SGRHoldHomeForModSettings(UIView *stockBar);
+// The room made under Spotify's bar for the taller bar of the mod's (see "room for the glass bar" there): the bottom
+// safe area `container` (TabBarContainerImpl) is given, and what UIKit's `bar` asks for with no room made.
+CGFloat SGRTabBarRoom(void);
+CGFloat SGRTabBarGlassHeight(UITabBar *bar, UIView *stockBar);
+void SGRMakeTabBarRoom(UIViewController *container, UIView *stockBar, UITabBar *bar);
+// Whether Create's menu is on screen in the window `view` is in.
+BOOL SGRCreateMenuUp(UIView *view);
+// Whether a tab of the composed row is one of the split tabs at its trailing end, for TabBar.x's second bar.
+BOOL SGRTabIsApart(UIView *item);
+// The tab of the mod's own whose page is on screen, which the glass bar shows selected; nil when none is.
+UIView *SGRNavbarLitTab(void);
+// A tap on one of Spotify's tabs: no tab of the mod's own is lit any more.
+void SGRNavbarForgetTab(void);
+
+// The glass bar minimizes as a page scrolls down (TabBarMinimize.x): it shrinks to two of its tabs, the
+// now playing card coming down between them. On unless switched off; read as each scroll goes.
+#define SGRKeyNavbarMinimize @"spotifyglass.redesign.navbar.minimize"
+// The capsule bar (iOS < 26) comes back as the page is scrolled up when this is on; off until asked for, it
+// comes back only at the top of the page or on a tap on its tab (TabBarMinimize.x). The glass bar always does.
+#define SGRKeyNavbarExpandOnScrollUp @"spotifyglass.redesign.navbar.minimize.expandOnScrollUp"
+BOOL SGRTabBarMinimized(void);
+// TabBar.x lays both bars out for it, the now playing bar in the same animation, at once; asked for inside an
+// animation, on the main queue's next turn (SGRTabBarMinimized changes then too). `animated` NO is a cut, made
+// at once.
+void SGRSetTabBarMinimized(BOOL minimized, BOOL animated);
+// The room between the minimized bar's two tabs, `height` high and centered on them, in `host`'s
+// coordinates: where the now playing card goes. CGRectNull while the bar is not minimized or not on screen.
+CGRect SGRTabBarInlineSlot(UIView *host, CGFloat height);
+// The expanded bar's glass from the leading edge of its first platter to the trailing edge of its last, in `host`'s
+// coordinates (x only counts): the now playing card above the bar takes these edges, as the Music app's mini
+// player stands as wide as its tab bar. CGRectNull out of a window or in a regular width, where Spotify's bar is not
+// the glass row.
+CGRect SGRTabBarGlassRow(UIView *host);
+
+// A tab's glyph as the glass bar draws it, white, filled when `active` (TabBar.x), for the Tab bar page.
+UIImage *SGRNavbarGlyph(NSDictionary *entry, BOOL active);
+// Render a source directly, without changing its on-screen active state.
+UIImage *SGRNavbarSourceGlyph(UIView *source, BOOL active);
+// Lets a laid out bar's titles shrink a little before UIKit cuts them short (TabBar.x), for the page's preview too.
+void SGRShrinkTabTitles(UIView *bar);
+
+UIViewController *SGRNavbarSettingsPage(void);   // the tab editor, in Mod Settings
+UIViewController *SGRNavbarEditorPage(void);     // the tab editor alone, for the welcome tour
+
+NSArray<NSString *> *SGRNavbarSearchTerms(void);

@@ -1,0 +1,33 @@
+// The redesign's accent color in place of Spotify's green (SGRAccent.x), chosen apart from the native
+// look's and stored under its own key; unset is Apple Music red, negative keeps Spotify's own green.
+#import <UIKit/UIKit.h>
+
+#define SGRKeyAccent @"spotifyglass.redesign.accent"   // 0xRRGGBB
+// The last color picked, kept while a preset is in place so Custom brings it back.
+#define SGRKeyAccentCustom @"spotifyglass.redesign.accent.custom"
+// The redesign's own green until another is picked; Spotify's is a pick of its own, stored as -1.
+#define SGRDefaultAccent 0xFA2D48
+
+UIColor *SGRAccentColor(void);   // nil while Spotify's own green is kept
+NSInteger SGRAccentRGB(void);    // the color in effect, 0xRRGGBB, Spotify's green included
+// Black or white, whichever reads on `accent`: the redesign's green is bright, and white text on it is lost.
+UIColor *SGRInkOnAccent(UIColor *accent);
+
+// Tabs in the accent (Redesigned/Navbar/TabBarLegacy.x): every tab's icon and name on the capsule tab bar below iOS 26
+// in the accent, Create's plus and the minimized bar's circles too, the open one told by its filled icon as in white;
+// white, as the bar had it, until switched on. Applies as the bar lays out again.
+#define SGRKeyTabAccent @"spotifyglass.redesign.tabbar.accent"
+
+// What a UIColor made from these components comes out as: one of Spotify's greens turns into the accent while it is
+// swapped. NO, and the components untouched, for any other color.
+BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b);
+
+// Plain checkmark (SGRPlainCheck.x): a saved song's circled tick as a plain checkmark in the accent. Off until switched
+// on, read at launch.
+#define SGRKeyPlainCheck @"spotifyglass.redesign.plainCheck"
+BOOL SGRPlainCheckOn(void);
+// The plain checkmark's view, a template image: Follow the cover (Player/PlayerCoverAccent.x) sets its tint.
+#define SGRPlainCheckIdentifier @"spotifyglass.plainCheck"
+
+@class SGModRow;
+NSArray<SGModRow *> *SGRAppearanceRows(void);   // the accent color, for the Appearance page
