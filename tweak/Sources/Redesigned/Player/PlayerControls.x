@@ -380,6 +380,14 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
 // Only the player's button turns the glyph: the sticky header and every page with a play button of
 // its own use the same class.
 %hook _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView
+- (void)didMoveToWindow {
+    %orig;
+    // Playlist playback can change with the whole controls unit offscreen.
+    // Reattaching that same unit need not trigger a layout or another state.
+    if ((UIView *)self == sg_playView && sg_playView.window)
+        refreshPlayGlyph(NO);
+}
+
 - (void)uiButtonTapped {
     %orig;
     if ((UIView *)self != sg_playView) return;

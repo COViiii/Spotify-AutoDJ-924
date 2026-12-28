@@ -101,7 +101,9 @@ come late, out of order, or not at all.
   Real poster and video decoding must finish without exposing an empty field or reviving a stale clip.
   The actual progress-bar pulse method runs on both a temporary clock and an incoming slider with a green tint.
   Its shadow and fill must be white, clipped to the played portion, and removed when mixing stops.
-  Run with Reduce Motion off. The log ends with `mixart checks: 14 of 14 right -- PASS`.
+  A static-to-static transition covers the native placeholder until the new image arrives. A skip or pause
+  also releases the cover and restores the carousel. Run with Reduce Motion off. The log ends with
+  `mixart checks: 23 of 23 right -- PASS`.
 - `autoplay` with `HARNESS_AUTOPLAY=relogin` keeps the queue open across a player replacement.
   Stale callbacks must be ignored and a read-only preview must never send an edit. A verified queue
   should become editable without reopening the view. See also [Autoplay recovery](../autoplay/README.md).
@@ -188,9 +190,10 @@ come late, out of order, or not at all.
 
 - `transport` exercises the production `PlayerControls.x` hooks on five constrained holders carrying the Spotify 9.2.4
   identifiers. It checks visibility, hit testing, the center of play and the spacing of the skips on initial layout, after
-  Spotify replaces repeat and restores shuffle's alpha, and after layout again. Launch twice, first without
+  Spotify replaces repeat and restores shuffle's alpha, and after layout again. It also detaches the full
+  player, starts or pauses a track elsewhere and checks the icon immediately upon return. Launch twice, first without
   `HARNESS_SHOW_MODES` (three controls), then with `SIMCTL_CHILD_HARNESS_SHOW_MODES=1` (five controls). Each run logs
-  `transport default` or `transport opt-in`, followed by `39 of 39 -- PASS` or a failure.
+  `transport default` or `transport opt-in`, followed by `42 of 42 -- PASS` or a failure.
 - `header` is the grabber and the ⋯ of the title row (`PlayerHeader.x`), by a finger's taps (`../tabbar/touch.m`). It
   checks that Spotify's arrow and ⋯ are at alpha 0 and not hidden, that the grabber takes a touch 44 pt high on a view
   that is no control and leaves the name under it alone, that its tap and VoiceOver's escape press the arrow and the ⋯

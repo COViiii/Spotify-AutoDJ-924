@@ -107,6 +107,33 @@ static inline int SGAutoDJIncomingMoving(SGAutoDJIncomingClock *clock, double no
     return clock->movedAt>=0 && now-clock->movedAt<=.45;
 }
 
+// An acknowledged transition may still finish as an ordinary track change.
+// Keep a bounded observation of A's *source* tail, never its shortened native
+// queue duration. A fresh two-source match always takes priority over this clock.
+typedef struct {
+    double sampledAt, endsAt;
+} SGAutoDJOutgoingTail;
+
+static inline SGAutoDJOutgoingTail SGAutoDJObserveTail(double now, double position,
+    double sourceDuration, double rate) {
+    SGAutoDJOutgoingTail empty = {0, 0};
+    if (!isfinite(now) || now<=0 || !isfinite(sourceDuration) || sourceDuration<=0 ||
+        !isfinite(position) || position<0 || position>sourceDuration+1. ||
+        !isfinite(rate) || rate<=0 || rate>4.) return empty;
+    double remaining=fmax(0., sourceDuration-position)/rate;
+    if (remaining>47.) return empty;
+    SGAutoDJOutgoingTail sample = {now, now+remaining};
+    return sample;
+}
+
+static inline int SGAutoDJOutgoingSpent(SGAutoDJOutgoingTail tail, double promotedAt,
+    double now, int heard) {
+    if (heard || !isfinite(now) || !isfinite(promotedAt) || promotedAt<=0 || now<promotedAt ||
+        !isfinite(tail.sampledAt) || !isfinite(tail.endsAt) || tail.sampledAt<=0 ||
+        promotedAt<tail.sampledAt || promotedAt-tail.sampledAt>2.) return 0;
+    return now+.08>=tail.endsAt;
+}
+
 // Use sustained audio dominance first. Without a clear measurement, use
 // elapsed source time within B's fade, excluding its nonzero start offset.
 static inline int SGAutoDJRevealAtCrossover(int moving, int solo, int balance,

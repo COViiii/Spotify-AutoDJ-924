@@ -483,6 +483,8 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
     _elapsed.textAlignment = a.textAlignment; _remaining.textAlignment = b.textAlignment;
     double position = SGPresentationClockPosition(&_clock, now);
     NSInteger elapsed = (NSInteger)position, remaining = (NSInteger)ceil(_clock.duration-position);
+    if (holdingOutgoing && remaining == 0 && _clock.duration > 0)
+        SGAutoDJPlayerOutgoingClockEnded(_clockOccurrence);
     _elapsed.text = [NSString stringWithFormat:@"%ld:%02ld",(long)(elapsed/60),(long)(elapsed%60)];
     _remaining.text = [NSString stringWithFormat:@"-%ld:%02ld",(long)(remaining/60),(long)(remaining%60)];
     CGRect elapsedFrame = _elapsed.frame, remainingFrame = _remaining.frame;

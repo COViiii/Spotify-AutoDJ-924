@@ -100,7 +100,10 @@ static CGFloat untransformedX(UIView *arranged, UIView *view, CGPoint point, UIV
 CGFloat SGRPlayerTranslateArranged(UIView *arranged, UIView *view, CGPoint point, UIView *host, CGFloat x) {
     if (!arranged) return -1;
     CGFloat from = untransformedX(arranged, view, point, host);
-    CGAffineTransform transform = CGAffineTransformMakeTranslation(round(x - from), 0);
+    // The stack centers its slots on the display grid. Rounding the offset
+    // to whole points shifts the two skip controls in opposite directions.
+    CGFloat scale = MAX(1., host.traitCollection.displayScale);
+    CGAffineTransform transform = CGAffineTransformMakeTranslation(round((x - from) * scale) / scale, 0);
     if (!CGAffineTransformEqualToTransform(arranged.transform, transform)) arranged.transform = transform;
     return from;
 }

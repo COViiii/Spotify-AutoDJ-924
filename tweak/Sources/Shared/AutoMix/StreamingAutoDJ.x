@@ -115,6 +115,8 @@ static AudioUnit sg_mixPresentationOutput;
 static NSArray *sg_mixPresentationRoute;
 static double sg_lastMixReadyAt, sg_promotedAt, sg_mixBeganAt, sg_mixingShownAt, sg_nativeMixBeganAt;
 static SGAutoDJIncomingClock sg_handoffClock;
+static SGAutoDJOutgoingTail sg_outgoingTail;
+static BOOL sg_visibleClockEnded;
 // Visual continuity only. The previous pair can be retired in the same
 // notification that starts the dissolve, before the view reads its badge.
 static NSDictionary *sg_badgeHandoffPair;
@@ -1885,6 +1887,8 @@ static void clearMixPresentationHold(void) {
     sg_mixPresentationRoute=nil;
     sg_lastMixReadyAt=sg_promotedAt=sg_mixBeganAt=sg_mixingShownAt=sg_nativeMixBeganAt=0;
     sg_handoffClock=(SGAutoDJIncomingClock){0};
+    sg_outgoingTail=(SGAutoDJOutgoingTail){0};
+    sg_visibleClockEnded=NO;
     sg_lastMixWitnessTicks=0;
     [sg_mixPresentationTimer invalidate];
     sg_mixPresentationTimer=nil;
@@ -2122,6 +2126,10 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
             if (!sg_overlapProfile) sg_overlapProfile=activeProfile(sg_presentedPair);
             if (!state.isLoading && text(state.playbackId).length) sg_promotedPlaybackID=[text(state.playbackId) copy];
             sg_promotedAt=now;
+            SGLog(@"autodj UI: promotion tail %.2f, sample age %.2f, source %.2f, menu %d",
+                sg_outgoingTail.endsAt>0 ? sg_outgoingTail.endsAt-now : -1.,
+                sg_outgoingTail.sampledAt>0 ? now-sg_outgoingTail.sampledAt : -1.,
+                [sg_presentedPair[@"outgoingSourceSeconds"] doubleValue],[sg_presentedPair[@"playerMenu"] boolValue]);
             sg_incomingPositionAtPromotion=state.isLoading ? -1 : SGSingSourcePosition(state);
         }
         if (sg_promotedAt && !state.isLoading && !sg_promotedPlaybackID && text(state.playbackId).length)
@@ -2146,12 +2154,18 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
             BOOL moving=SGAutoDJIncomingMoving(&sg_handoffClock,now,incomingPosition,
                 !state.isLoading && state.isPlaying && !state.isPaused && state.duration>0 &&
                 state.playbackSpeed>0 && text(state.playbackId).length>0);
-            BOOL displayFade=SGAutoDJDisplayMovingFade(!observingOnly &&
+            // A recipe is not proof that both decks started. If A actually
+            // played to its source end, a nominal 20 s fade must not pin its
+            // title, artwork, video and 0:00 clock for another ten seconds.
+            BOOL witnessed=sg_evidenceAt>0. || sg_mixBeganAt>0. || overlapActive;
+            BOOL spent=!observingOnly && (SGAutoDJOutgoingSpent(sg_outgoingTail,sg_promotedAt,now,witnessed)
+                || (sg_visibleClockEnded && !witnessed));
+            BOOL displayFade=SGAutoDJDisplayMovingFade(!spent && !observingOnly &&
                 [sg_presentedPair[@"nativeOutgoingCueReadback"] boolValue] && !sg_queueEditPending,
                 moving,incomingSolo,incomingPosition,incomingStart,incomingEnd,elapsed);
             // A moving receipt is independent of both the badge and the
             // style. Do not compensate a paused, skipped or unverified cue.
-            if (!sg_balanceAttempted && !observingOnly && !sg_queueEditPending && sg_witnessPrimed &&
+            if (!spent && !sg_balanceAttempted && !observingOnly && !sg_queueEditPending && sg_witnessPrimed &&
                 tempoTransportAvailable(state) && !SGSingBlocksAutoDJ() &&
                 [text(state.playbackId) isEqual:sg_promotedPlaybackID] &&
                 [sg_presentedPair[@"controlRevision"] unsignedLongLongValue]==SGAutoDJControlEpochRead() &&
@@ -2163,7 +2177,7 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
             // A filter or pitch change may decorrelate the PCM reference.
             // A manual or automatically ranked effect can still follow a
             // consumed cue. Require the exact pair and an advancing B clock.
-            if (!sg_accentAttempted && !observingOnly && !sg_queueEditPending && moving && !incomingSolo &&
+            if (!spent && !sg_accentAttempted && !observingOnly && !sg_queueEditPending && moving && !incomingSolo &&
                 incomingPosition>=incomingStart && incomingPosition<incomingEnd &&
                 [text(state.playbackId) isEqual:sg_promotedPlaybackID] &&
                 (SGAutoDJFollowingIncomingCue([sg_presentedPair[@"nativeOutgoingCueReadback"] boolValue],
@@ -2175,18 +2189,18 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
                     int balance=sg_witnessPrimed ? SGMixAudioWitnessDominance(SGPlayerSourceEpoch()) : 0;
                     double handoff=[sg_presentedPair[@"nativeOutgoingCueReadback"] boolValue] ?
                         [sg_presentedPair[@"dj"][@"gainHandoff"] doubleValue] : 0.;
-                    sg_incomingRevealed=SGAutoDJRevealAtCrossover(moving,incomingSolo,balance,
+                    sg_incomingRevealed=SGAutoDJRevealAtCrossover(moving,incomingSolo || spent,balance,
                         incomingPosition,incomingStart,incomingEnd,duration,elapsed,handoff);
                     if (sg_incomingRevealed)
-                        SGLog(@"autodj UI: reveal after %.2fs, B %.2f / %.2f, balance %d solo %d",
-                            elapsed,incomingPosition-incomingStart,incomingEnd-incomingStart,balance,incomingSolo);
+                        SGLog(@"autodj UI: reveal after %.2fs, B %.2f / %.2f, balance %d solo %d, tail %d clock %d",
+                            elapsed,incomingPosition-incomingStart,incomingEnd-incomingStart,balance,incomingSolo,spent,sg_visibleClockEnded);
                 } else {
                     // No accepted timing for a hard cut. Do not assume a long fade.
                     sg_incomingRevealed=SGAutoDJMixPresentationShouldRevealIncoming(overlapActive,
                         sg_outgoingMixBadgeObserved,now-sg_outgoingMixBadgeObservedAt,elapsed,
                         sg_incomingPositionAtPromotion,incomingPosition,.25,.55,.70,moving);
                 }
-                if (sg_incomingRevealed && !observingOnly && sg_promotedPlaybackID.length) {
+                if (sg_incomingRevealed && !observingOnly && !spent && sg_promotedPlaybackID.length) {
                     sg_badgeHandoffPair=sg_presentedPair;
                     sg_badgeHandoffPlaybackID=sg_promotedPlaybackID;
                     sg_badgeHandoffAt=now;
@@ -2198,6 +2212,15 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
                     sg_restartRoute=[mixOutputRouteIdentity() copy];
                     sg_restartUntil=now+12.+fmin(45.,fmax(0.,incomingEnd-incomingPosition));
                 }
+            }
+            if (spent && sg_incomingRevealed) {
+                // Let a late PCM match arrive, without projecting a visual
+                // fade onto a solo track or postponing preparation of B/C.
+                if (elapsed<1.5) {
+                    publishMixPresentation(0);
+                    return;
+                }
+                overlapEnded=YES;
             }
             // A transient loss of a match must not clear the title or expose
             // Spotify's loading slider. Retain only this exact pair, bounded
@@ -2240,6 +2263,15 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
         double duration=[sg_presentedPair[@"durationMs"]doubleValue]/1000.;
         double position=SGSingSourcePosition(state);
         if (sameOutgoing && futureMatches) sg_lastExactFutureAt=now;
+        if (sameOutgoing && !sg_promotedAt && !observingOnly && !sg_queueEditPending) {
+            double source=[sg_presentedPair[@"outgoingSourceSeconds"] doubleValue];
+            // The player-menu receipt can omit the full source bounds. Its
+            // native duration may stop at the start of a planned overlap.
+            if (!(source>0.) && cue>0. && duration>0.)
+                source=fmax(state.duration,cue+duration);
+            if (state.playbackSpeed>0. && isfinite(position))
+                sg_outgoingTail=SGAutoDJObserveTail(now,position,source,state.playbackSpeed);
+        }
         if (!observingOnly && sameOutgoing && futureMatches && !sg_queueEditPending &&
             tempoTransportAvailable(state) && position>=cue-5. &&
             [sg_presentedPair[@"nativeOutgoingCueReadback"] boolValue])
@@ -2986,6 +3018,17 @@ NSString *SGAutoDJPlayerHeldOutgoingURI(void) {
     return nil;
 }
 
+void SGAutoDJPlayerOutgoingClockEnded(NSString *occurrence) {
+    if (!NSThread.isMainThread || !sg_presentedPair || sg_visibleClockEnded ||
+        sg_incomingRevealed || sg_queueEditPending || !occurrence.length ||
+        !mixPresentationIncoming(SGPlayerState())) return;
+    NSString *outgoing=[NSString stringWithFormat:@"%@|%@|%@",sg_presentedPair[@"uri"],
+        sg_presentedPair[@"uid"],sg_presentedPair[@"playbackID"]];
+    // Let the next normal tick update the cover, title and clock together.
+    // Never deliver a recursive UI notification during layout.
+    if ([occurrence isEqualToString:outgoing]) sg_visibleClockEnded=YES;
+}
+
 void SGAutoDJPlayerMixingPresentationObserved(void) {
     if (!NSThread.isMainThread || !sg_presentedPair || (!sg_mixBeganAt&&!sg_nativeMixBeganAt) ||
         SGAutoDJPlayerMixPresentationState()!=2 ||
@@ -3108,11 +3151,10 @@ static BOOL incomingBadgeVisible(void) {
 static NSInteger livePlayerBadgeState(void) {
     NSInteger state = SGAutoDJPlayerMixPresentationState();
     if (NSThread.isMainThread && incomingBadgeVisible()) return 2;
-    // Use the same outgoing hold as the disabled Save star. A visual
-    // handoff is not audio proof and must not count toward mix history.
-    if (NSThread.isMainThread && !sg_queueEditPending &&
-        SGAutoDJPlayerHeldOutgoingURI().length &&
-        ![sg_presentedPair[@"observationOnly"] boolValue]) return 2;
+    // Holding a cover while the incoming decoder loads is not a mix.
+    // The active presentation or a verified moving fade drives the glow.
+    if (NSThread.isMainThread && state!=2 && SGAutoDJPlayerHeldOutgoingURI().length)
+        return 0;
     if (state || !NSThread.isMainThread || !sg_supported || sg_queueEditPending ||
         sg_incomingRevealed || sg_mixBeganAt || sg_promotedPlaybackID ||
         !SGFlag(SGKeyAutoMix,NO) || SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched) return state;
@@ -5927,6 +5969,8 @@ static NSData *albumPlayFlags(NSString *service, NSString *method, NSData *paylo
             sg_witnessPrimed = NO;
         } else {
             sg_handoffClock=(SGAutoDJIncomingClock){0};
+            sg_outgoingTail=(SGAutoDJOutgoingTail){0};
+            sg_visibleClockEnded=NO;
             if (!sg_queueEditPending && [sg_streaming settleAbsentWriteBeforeSeek])
                 SGAutoDJReportStage(@"seekSettlement",@"released-unapplied");
             SGAutoDJStreamingCancelForTypedControl(@"seek");

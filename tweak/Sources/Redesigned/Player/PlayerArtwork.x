@@ -183,20 +183,86 @@ UIImage *SGRPlayerCoverPicture(void) {
 // A single pass-through image over the carousel keeps A visible after Spotify starts
 // replacing its cells with B. It must never cover the lyrics, a motion clip or the player morph.
 static __weak UIImageView *sg_mixCover;
-static NSString *sg_mixCoverURI;
+static __weak UIView *sg_mixList;
+static NSString *sg_mixCoverURI, *sg_mixIncomingURI;
+static NSUInteger sg_mixSerial;
+static BOOL sg_mixReleasing, sg_mixShowingNext;
+static NSString *const kMixCarousel = @"covi.mix.carousel";
+
+static void concealMixCarousel(UIView *list) {
+    if (sg_mixList != list) {
+        [sg_mixList.layer removeAnimationForKey:kMixCarousel];
+        sg_mixList = list;
+    }
+    if (!list || [list.layer animationForKey:kMixCarousel]) return;
+    // Leave the collection's model alpha, gestures and Canvas mask alone.
+    // Its cells slide and briefly show an empty image behind the still card.
+    CABasicAnimation *hidden = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    hidden.fromValue = hidden.toValue = @0;
+    hidden.duration = 70.;
+    [list.layer addAnimation:hidden forKey:kMixCarousel];
+}
+
+static void retireMixCover(BOOL animated) {
+    ++sg_mixSerial;
+    UIImageView *previous = sg_mixCover;
+    sg_mixCover = nil;
+    sg_mixCoverURI = sg_mixIncomingURI = nil;
+    sg_mixReleasing = sg_mixShowingNext = NO;
+    concealMixCarousel(nil);
+    if (animated && previous.window && !SGRReduceMotion()) {
+        [UIView animateWithDuration:SGRCrossfade delay:0 options:UIViewAnimationOptionAllowUserInteraction
+            animations:^{ previous.alpha = 0; } completion:^(__unused BOOL done) { [previous removeFromSuperview]; }];
+    } else [previous removeFromSuperview];
+}
+
+static void revealMixCover(void) {
+    if (!sg_mixReleasing) {
+        sg_mixReleasing = YES;
+        NSUInteger serial = ++sg_mixSerial;
+        // A missing image or abandoned notification must not pin the old
+        // artwork. The native cell can take over once its slide settles.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (sg_mixSerial == serial) retireMixCover(YES);
+        });
+    }
+    if (sg_mixShowingNext) return;
+    NSString *uri = nil;
+    UIImage *picture = SGRNowPlayingArtwork(&uri, NULL);
+    if (!picture || ![uri isEqualToString:sg_mixIncomingURI]) return;
+    sg_mixShowingNext = YES;
+    // Crossfade two actual images. Never dissolve into the native placeholder.
+    if (!SGRReduceMotion() && sg_mixCover.image != picture) {
+        CATransition *fade = [CATransition animation];
+        fade.type = kCATransitionFade;
+        fade.duration = SGRCrossfade;
+        [sg_mixCover.layer addAnimation:fade forKey:@"covi.mix.picture"];
+    }
+    sg_mixCover.image = picture;
+    NSUInteger serial = ++sg_mixSerial;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 720 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        // The card has already faded to B. A second dissolve leaves a
+        // redundant image floating over the player's next animation.
+        if (serial == sg_mixSerial) retireMixCover(NO);
+    });
+}
+
 static void syncMixCover(void) {
     NSString *held = SGAutoDJPlayerHeldOutgoingURI();
     BOOL blocked = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen() || SGRPlayerIsTransitioning();
-    if (sg_mixCover && (blocked || SGRPlayerCoverReplaced() || ![sg_mixCoverURI isEqualToString:held])) {
-        UIImageView *previous = sg_mixCover;
-        sg_mixCover = nil;
-        sg_mixCoverURI = nil;
-        if (!held.length && !blocked && !SGRReduceMotion() && previous.window) {
-            [UIView animateWithDuration:SGRCrossfade delay:0 options:UIViewAnimationOptionAllowUserInteraction
-                animations:^{previous.alpha = 0;} completion:^(__unused BOOL done) { [previous removeFromSuperview]; }];
-        } else [previous removeFromSuperview];
+    if (blocked || SGRPlayerCoverReplaced() || SGPlayerState().isPaused) {
+        if (sg_mixCover || sg_mixList) retireMixCover(NO);
+        return;
     }
-    if (!held.length || blocked || SGRPlayerCoverReplaced()) return;
+    NSString *track = SGURIString(SGPlayerState().track.URI);
+    if (sg_mixCover && (!sg_mixCover.window || ![sg_mixIncomingURI isEqualToString:track] ||
+        (held.length && (sg_mixReleasing || ![sg_mixCoverURI isEqualToString:held]))))
+        retireMixCover(NO);
+    if (!held.length) {
+        if (sg_mixCover) revealMixCover();
+        else if (sg_mixList) retireMixCover(NO);
+        return;
+    }
     // A cell can disappear for a layout pass, or slide off to the side as B takes
     // its place. Keep A's existing pixels and position until there is a usable frame.
     UIImageView *overlay = sg_mixCover;
@@ -218,9 +284,13 @@ static void syncMixCover(void) {
         overlay.layer.cornerCurve = kCACornerCurveContinuous;
         overlay.clipsToBounds = YES;
         sg_mixCoverURI = [held copy];
+        sg_mixIncomingURI = [track copy];
         sg_mixCover = overlay;
+        sg_mixReleasing = sg_mixShowingNext = NO;
+        ++sg_mixSerial;
     }
     if (overlay.superview != host) [host insertSubview:overlay aboveSubview:list];
+    concealMixCarousel(list);
     overlay.layer.cornerRadius = SGRPlayerCoverRadius() * SGRPlayerCoverScale();
     if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
 }
@@ -542,6 +612,7 @@ static UIView *proxyOfImage(UIView *view) {
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (sg_mixCover || SGAutoDJPlayerMixPresentationState()) syncMixCover();
     NSInteger paused = state.isPaused ? 1 : 0;
     if (paused == _paused) return;
     _paused = paused;
@@ -568,9 +639,7 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
         }];
     }
     SGRObservePlayerTransition(sg_artworkWatcher, ^(id owner) {
-        [sg_mixCover removeFromSuperview];
-        sg_mixCover = nil;
-        sg_mixCoverURI = nil;
+        retireMixCover(NO);
     }, ^(id owner) {
         if (SGAutoDJPlayerMixPresentationState()) syncMixCover();
     });

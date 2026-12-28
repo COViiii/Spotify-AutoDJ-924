@@ -3,6 +3,6 @@
 set -eu
 base=$(cat "$(dirname "$0")/../version.txt")
 case "$base" in
-    1.0.0-beta.30) printf '%s.5\n' "$base" ;;
+    1.0.0-beta.30) printf '%s.6\n' "$base" ;;
     *) printf '%s\n' "$base" ;;
 esac

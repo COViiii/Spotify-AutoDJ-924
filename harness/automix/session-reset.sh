@@ -12,6 +12,7 @@ trap 'rm -rf "$tmp"' EXIT
     sed -n '/^void SGAutoDJStreamingEndSession(/,/^    detachSessionTransport();/p' "$mix/StreamingAutoDJ.x"
     echo '}'
     sed -n '/^static void refreshAccountBlends(/,/^}/p' "$mix/AutoMix.x"
+    sed -n '/^void SGAutoDJPlayerOutgoingClockEnded(/,/^}/p' "$mix/StreamingAutoDJ.x"
     echo 'static void SGAutoMixReconcile(void) { refreshAccountBlends(); }'
     echo 'static void installObserver(void) {'
     sed -n '/^    __block NSString \*previous = \[SGAccount()/,/^}/p' "$mix/AutoMix.x"

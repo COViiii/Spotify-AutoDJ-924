@@ -43,7 +43,37 @@ static void SGSpotifyReadBlends(void) {
         if (loaded) dispatch_async(dispatch_get_main_queue(), ^{ readComplete=YES; });
     });
 }
+static NSDictionary *sg_presentedPair;
+static BOOL sg_visibleClockEnded, sg_incomingRevealed, sg_queueEditPending, exactIncoming;
+static BOOL mixPresentationIncoming(id state) { return exactIncoming; }
 #include "session-impl.inc"
+
+static void checkCoverClock(void) {
+    sg_presentedPair=@{@"uri":@"same", @"uid":@"row1", @"playbackID":@"first"};
+    NSString *key=@"same|row1|first";
+    SGAutoDJPlayerOutgoingClockEnded(key);
+    assert(!sg_visibleClockEnded);
+    exactIncoming=YES;
+    for (NSString *stale in @[@"", @"same|row2|first", @"same|row1|second", @"other|row1|first"]) {
+        SGAutoDJPlayerOutgoingClockEnded(stale);
+        assert(!sg_visibleClockEnded);
+    }
+    sg_queueEditPending=YES;
+    SGAutoDJPlayerOutgoingClockEnded(key);
+    assert(!sg_visibleClockEnded);
+    sg_queueEditPending=NO;
+    sg_incomingRevealed=YES;
+    SGAutoDJPlayerOutgoingClockEnded(key);
+    assert(!sg_visibleClockEnded);
+    sg_incomingRevealed=NO;
+    SGAutoDJPlayerOutgoingClockEnded(key);
+    assert(sg_visibleClockEnded);
+    sg_visibleClockEnded=NO;
+    sg_presentedPair=nil;
+    exactIncoming=NO;
+    puts("PASS only the current outgoing cover can release its own clock");
+}
+
 
 static void change(NSString *account) {
     listener=account;
@@ -126,6 +156,6 @@ static void checkHistory(void) {
     puts("PASS confirmed overlap with missing titles, late title merge and separate UI signals");
 }
 int main(void) {
-    @autoreleasepool { checkAccounts(); checkHistory(); }
+    @autoreleasepool { checkAccounts(); checkHistory(); checkCoverClock(); }
     return 0;
 }

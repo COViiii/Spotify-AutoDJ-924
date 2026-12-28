@@ -12,6 +12,7 @@
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Player/Player.h"
 
+extern void SGRHarnessSetTrack(NSString *uri, NSString *imageURI, BOOL paused);
 extern void SGRHarnessMixState(NSInteger state, NSString *held, NSString *nativeTrack, NSString *image);
 
 // Only the hosts are synthetic. The method under test comes from PlayerMixing.x.
@@ -162,8 +163,55 @@ void SGRHarnessRunMixArtwork(UIView *covers, UIView *tilt, NSString *imageB, NSS
         SGRHarnessMixState(0, nil, nil, nil);
     });
     after(9, ^{
-        check(!clipView() && !overlayOn(covers) && !covers.layer.mask, @"ordinary card restored after overlap");
-        NSLog(@"[harness] mixart checks: %lu of %lu right -- %@", (unsigned long)(checks - failures),
-              (unsigned long)checks, failures ? @"FAIL" : @"PASS");
+        // The first second includes the image download, its dissolve and
+        // suppression of the sliding cell. No old image can still be visible.
+        NSString *uri = nil;
+        UIImage *current = SGRNowPlayingArtwork(&uri, NULL);
+        UIImageView *card = overlayOn(covers);
+        check(!clipView() && !covers.layer.mask && [uri isEqual:@"spotify:track:harnessE"] &&
+              current && (!card || card.image == current), @"current still replaces video within one second");
+    });
+    after(9.85, ^{
+        check(!clipView() && !overlayOn(covers) && !covers.layer.mask && ![covers.layer animationForKey:@"covi.mix.carousel"],
+              @"ordinary card restored after overlap");
+        // A plain cover must also span the automatic carousel's empty
+        // placeholder and slide. Hold A until an image tagged for B arrives.
+        NSString *e = @"spotify:track:harnessE";
+        SGRHarnessMixState(1, e, @"spotify:track:harnessF", imageB);
+        check(overlayOn(covers) && [covers.layer animationForKey:@"covi.mix.carousel"] &&
+              covers.alpha == 1 && !covers.layer.mask, @"carousel hidden without touching its alpha or Canvas mask");
+        SGRHarnessMixState(0, nil, nil, nil);
+        check(overlayOn(covers) && [covers.layer animationForKey:@"covi.mix.carousel"],
+              @"no native placeholder during the release");
+        // Measure from the actual start of this handoff. Queued timers
+        // from app launch can fire together when the simulator is busy.
+        after(.42, ^{
+            NSString *uri = nil;
+            UIImage *second = SGRNowPlayingArtwork(&uri, NULL);
+            check([uri isEqual:@"spotify:track:harnessF"] && second && overlayOn(covers).image == second,
+                  @"fresh card crosses straight to the incoming image");
+        });
+        after(1.70, ^{
+            check(!overlayOn(covers) && ![covers.layer animationForKey:@"covi.mix.carousel"],
+                  @"carousel restored after native slide");
+            SGRHarnessMixState(1, @"spotify:track:harnessF", @"spotify:track:harnessG", imageC);
+            SGRHarnessMixState(0, nil, nil, nil);
+            SGRHarnessMixState(0, nil, @"spotify:track:harnessH", imageB);
+            check(!overlayOn(covers) && ![covers.layer animationForKey:@"covi.mix.carousel"],
+                  @"a skip cancels the previous cover and its carousel mask");
+        });
+        after(3.30, ^{
+            check(!overlayOn(covers) && ![covers.layer animationForKey:@"covi.mix.carousel"],
+                  @"old timers cannot bring back a skipped card");
+            SGRHarnessMixState(1, @"spotify:track:harnessH", @"spotify:track:harnessI", imageC);
+            check(overlayOn(covers) && [covers.layer animationForKey:@"covi.mix.carousel"],
+                  @"new hold after skip starts normally");
+            SGRHarnessSetTrack(@"spotify:track:harnessI", imageC, YES);
+            check(!overlayOn(covers) && ![covers.layer animationForKey:@"covi.mix.carousel"],
+                  @"pause releases both the card and the carousel");
+            SGRHarnessMixState(0, nil, nil, nil);
+            NSLog(@"[harness] mixart checks: %lu of %lu right -- %@", (unsigned long)(checks - failures),
+                  (unsigned long)checks, failures ? @"FAIL" : @"PASS");
+        });
     });
 }

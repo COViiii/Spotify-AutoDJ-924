@@ -494,13 +494,30 @@ static void transportCheck(UIView *host) {
                       [NSString stringWithFormat:@"%@ hit test on pass %lu", b.accessibilityIdentifier, (unsigned long)cycle]);
             }
             CGFloat play = center(buttons[2]).x, left = play - center(buttons[1]).x, right = center(buttons[3]).x - play;
-            check(fabs(play - CGRectGetMidX(host.bounds)) < 1 && fabs(left - right) < 1, @"play stays centered and skips are symmetric");
+            check(fabs(play - CGRectGetMidX(host.bounds)) < 1 && fabs(left - right) < 1, [NSString stringWithFormat:@"center %.3f / %.3f, skip offsets %.3f and %.3f, row %@", play, CGRectGetMidX(host.bounds), left, right, NSStringFromCGRect(row.frame)]);
             CGFloat width = row.bounds.size.width;
             CGFloat screen = host.window.bounds.size.width;
             CGFloat target = screen >= 350 && screen <= 460 && host.window.bounds.size.height >= 2 * screen ? round(screen * .272) : 106;
             CGFloat reach = shown ? width / 5 : MAX(width / 4, MIN(target, width / 3));
             check(fabs(left - reach) < 1, [NSString stringWithFormat:@"skip offset %.1f, expected %.1f", left, reach]);
         }
+        // Tapping Play on a playlist can change the transport while the
+        // full player is detached, without another controls layout on return.
+        SGRHarnessSetTrack(@"spotify:track:transportA", nil, YES);
+        UIView *tap = buttons[2].subviews.firstObject;
+        SGRGlyphView *icon = nil;
+        for (UIView *v in tap.subviews) if ([v isKindOfClass:SGRGlyphView.class]) icon = (SGRGlyphView *)v;
+        check([icon.symbol isEqual:@"play.fill"], @"paused transport shows Play");
+        UIView *parent = host.superview;
+        NSUInteger slot = [parent.subviews indexOfObject:host];
+        [host removeFromSuperview];
+        SGRHarnessSetTrack(@"spotify:track:transportB", nil, NO);
+        [parent insertSubview:host atIndex:slot];
+        check([icon.symbol isEqual:@"pause.fill"], @"return after starting a playlist shows Pause");
+        [host removeFromSuperview];
+        SGRHarnessSetTrack(@"spotify:track:transportB", nil, YES);
+        [parent insertSubview:host atIndex:slot];
+        check([icon.symbol isEqual:@"play.fill"], @"return after pausing elsewhere shows Play");
         NSLog(@"[harness] transport %@ %lu of %lu -- %@", shown ? @"opt-in" : @"default", (unsigned long)pass, (unsigned long)count,
               pass == count ? @"PASS" : @"FAIL");
     });

@@ -40,6 +40,9 @@ SPTPlayerTrack *SGAutoDJPlayerPreparedIncomingTrack(void);
 // never indicates that the incoming audio is audible.
 NSString *SGAutoDJPlayerLateCueOutgoingURI(void);
 double SGAutoDJPlayerOutgoingPresentationDuration(void);
+// The redesigned clock reached its natural end during an exact A/B hold.
+// This observation cannot establish an audio overlap or schedule an effect.
+void SGAutoDJPlayerOutgoingClockEnded(NSString *occurrence);
 // Full duration of the exact promoted track, including its overlap.
 double SGAutoDJPlayerIncomingSourceDuration(void);
 
