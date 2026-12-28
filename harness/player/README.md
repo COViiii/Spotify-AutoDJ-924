@@ -96,6 +96,15 @@ come late, out of order, or not at all.
 - `badge` shows the hold's 2× badge on the cover by hand, holds again while it fades out and lets go.
   The log ends with `badge checks: n of 3 right -- PASS` or `FAIL`.
 
+- `mixart` uses `HARNESS_CANVAS_FILE` with a local playable MP4. It advances the native player before the
+  visible handoff, reuses the outgoing cell, swaps a static cover for a clip, then swaps two clips.
+  Real poster and video decoding must finish without exposing an empty field or reviving a stale clip.
+  The actual progress-bar pulse method runs on both a temporary clock and an incoming slider with a green tint.
+  Its shadow and fill must be white, clipped to the played portion, and removed when mixing stops.
+  Run with Reduce Motion off. The log ends with `mixart checks: 14 of 14 right -- PASS`.
+- `autoplay` with `HARNESS_AUTOPLAY=relogin` keeps the queue open across a player replacement.
+  Stale callbacks must be ignored and a read-only preview must never send an edit. A verified queue
+  should become editable without reopening the view. See also [Autoplay recovery](../autoplay/README.md).
 - `motion` is Animated artwork. The clip, `HARNESS_CANVAS_FILE` (any mp4, `harness/fluid-clip` writes one),
   is served as the track's Canvas before the player's background has laid out; then the background lays
   out, the lyrics open and close, the background is built again, and the ⋯ menu's switch goes off, on, and

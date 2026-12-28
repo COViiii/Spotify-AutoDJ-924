@@ -462,8 +462,17 @@ BOOL SGRUIKitTabBarOn(void) { return NO; }
 #import "Redesigned/Player/SGRMixNowGesture.h"
 NSNotificationName const SGAutoDJPlayerMixPresentationDidChangeNotification = @"harness.mixPresentation";
 void SGAutoDJObserveConnectRoute(id aggregator) {}
-NSString *SGAutoDJPlayerHeldOutgoingURI(void) { return nil; }
-NSInteger SGAutoDJPlayerMixPresentationState(void) { return 0; }
+static NSString *sg_heldCover;
+static NSInteger sg_mixState;
+NSString *SGAutoDJPlayerHeldOutgoingURI(void) { return sg_heldCover; }
+NSInteger SGAutoDJPlayerMixPresentationState(void) { return sg_mixState; }
+// The native track moves before the visual handoff. The overlap can outlast both.
+void SGRHarnessMixState(NSInteger state, NSString *held, NSString *nativeTrack, NSString *image) {
+    sg_mixState = state;
+    sg_heldCover = [held copy];
+    if (nativeTrack) SGRHarnessSetTrack(nativeTrack, image, NO);
+    [NSNotificationCenter.defaultCenter postNotificationName:SGAutoDJPlayerMixPresentationDidChangeNotification object:nil];
+}
 SPTPlayerTrack *SGAutoDJPlayerPreparedIncomingTrack(void) { return nil; }
 NSString *SGAutoDJRestartOccurrence(void) { return nil; }
 BOOL SGAutoDJRestartIncoming(NSString *occurrence) { return NO; }

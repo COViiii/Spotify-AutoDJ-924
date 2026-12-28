@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="docs/covi/covi-menu.png"><img src="docs/covi/covi-menu.png" width="30%" alt="Covi Spotify menu"></a>
-  &nbsp; <a href="docs/covi/covi-autodj.png"><img src="docs/covi/covi-autodj.png" width="30%" alt="Smart AutoDJ and Club settings"></a>
-  &nbsp; <a href="docs/covi/covi-advanced.png"><img src="docs/covi/covi-advanced.png" width="30%" alt="Transition preferences, recent mixes and feedback"></a>
+  <a href="docs/covi/auto-mix-305.png"><img src="docs/covi/auto-mix-305.png" width="30%" alt="Lažu Te by Amadeus with the Auto mix badge on the progress bar"></a>
+  &nbsp; <a href="docs/covi/lyrics-305.png"><img src="docs/covi/lyrics-305.png" width="30%" alt="A highlighted line in the full-screen lyrics for Alkohola Litar"></a>
+  &nbsp; <a href="docs/covi/mixing-305.png"><img src="docs/covi/mixing-305.png" width="30%" alt="Smart AutoDJ with the new white accent and dark switch thumb"></a>
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.2 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.5 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
@@ -20,13 +20,27 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**30.2 preview** · The player keeps Previous, Play and Next in the center. Find Shuffle and Repeat in the menu. Lyrics line starts off. The mini player leaves the device picker in the full player. Home shortcuts lose their outlines and the bottom bar keeps its tint when you scroll. AutoDJ can prepare a transition between two confirmed neighbors in a Vitrine DJ set, pausing for introductions and skipped intros.
+**30.5 preview** · White is the default accent. A dark thumb makes an enabled white switch easy to read. The progress bar glows white while songs mix. Artwork stays with the outgoing song until the handoff, even when the incoming video is already in the cache.
 
-**New in 30.1** · Covi removed its Premium check for AutoDJ. **You still need to sign in.** Opening tracks while signed out brings up Spotify’s login prompt. Spotify still decides what your account can play, and some pairs may play without a transition. I’d especially love feedback from Free listeners. Live Free playback still needs testing.
+**Autoplay and AutoDJ** · Autoplay supplies the next song. AutoDJ mixes a pair when it can confirm the transition. The queue reconnects after sign-in and can show upcoming tracks while Spotify loads the editable list. With Autoplay on, Covi can ask Spotify for one recommendation if a new music queue stays empty. It checks the queue again before adding anything. A manual clear, repeat, a sleep timer or remote playback can prevent this.
+
+**Player controls** · The player keeps Previous, Play and Next in the center. Find Shuffle and Repeat in the menu. Lyrics line starts off. The mini player leaves the device picker in the full player. Home shortcuts lose their outlines and the bottom bar keeps its tint when you scroll. AutoDJ can prepare a transition between two confirmed neighbors in a Vitrine DJ set, pausing for introductions and skipped intros.
+
+**Does AutoDJ need Premium?** Covi has no subscription check for AutoDJ as of 30.1. **You still need to sign in.** Opening tracks while signed out brings up Spotify’s login prompt. Spotify still decides what your account can play, and some pairs may play without a transition. I’d especially love feedback from Free listeners about which pairs actually mix.
 
 ## Inside the app
 
-These screenshots show the actual settings in Covi Spotify 30.1 on an iPhone simulator. Open any image for the full-size view.
+[Watch 11 seconds of the player and synced lyrics](docs/covi/Covi-Player-30.5.mp4) · [First song](docs/covi/player-305.png) · [Autoplay recommendation](docs/covi/next-305.png)
+
+The player, lyrics and AutoDJ screens above are real captures from the signed-in 30.5 iPhone simulator. On the Free test account, **Drugovi Budale** finished and Spotify started **Alkohola Litar** by itself. This pair used ordinary Autoplay. The first image shows **Lažu Te** on a separate playlist, where Covi prepared a mix into **Cvete Beli**. The video is silent.
+
+<p align="center">
+  <a href="docs/covi/menu-305.png"><img src="docs/covi/menu-305.png" width="30%" alt="Covi Spotify settings with Smart AutoDJ, karaoke and Stage"></a>
+  &nbsp; <a href="docs/covi/next-305.png"><img src="docs/covi/next-305.png" width="30%" alt="Alkohola Litar starting as Spotify’s next recommendation"></a>
+  &nbsp; <a href="docs/covi/controls-305.png"><img src="docs/covi/controls-305.png" width="30%" alt="AutoDJ advanced settings and feedback"></a>
+</p>
+
+The older settings screens below are from the 30.1 release. Tap any image to see it at full resolution.
 
 <p align="center">
   <a href="docs/covi/appearance.png"><img src="docs/covi/appearance.png" width="30%" alt="Appearance settings with fonts and custom accent colors"></a>
@@ -86,7 +100,7 @@ These screenshots show the actual settings in Covi Spotify 30.1 on an iPhone sim
 
 ## Smart AutoDJ
 
-[Watch the 13-second menu demo](docs/covi/Covi-AutoDJ-demo.mp4) · [Covi menu](docs/covi/covi-menu.png) · [Mix settings](docs/covi/covi-autodj.png) · [Advanced controls](docs/covi/covi-advanced.png)
+[Watch the 30.1 menu demo](docs/covi/Covi-AutoDJ-demo.mp4) · [Covi menu](docs/covi/menu-305.png) · [Mix settings](docs/covi/mixing-305.png) · [Advanced controls](docs/covi/controls-305.png)
 
 I built this for the moment when the next bassline comes in and you realize the song has already changed. Some tracks sound best with a long overlap. Others just need a beat roll or a little echo on the last word.
 
@@ -138,7 +152,7 @@ Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-Au
 
 The package targets iOS 16.1 or later. Live Activities need iOS 17. The glass redesign is built for iOS 26 and later. Some new controls use English in other languages.
 
-**Beta notes** · Editing the queue can interrupt a mix. Live playback on Free and Premium, AirPlay and Watch login still need device checks on this revision. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
+**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.5. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
 
 ## What would you change?
 

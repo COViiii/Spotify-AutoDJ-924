@@ -14,7 +14,7 @@ static const uint32_t kGreens[] = {0x1ED760, 0x1DB954};
 static NSInteger sg_accent = -1;   // 0xRRGGBB once chosen, read at launch
 
 static NSInteger chosen(void) {
-    NSInteger rgb = SGInt(SGKeyAccent, -1);
+    NSInteger rgb = SGInt(SGKeyAccent, SGCoviAccent);
     return rgb >= 0 && rgb <= 0xFFFFFF ? rgb : -1;
 }
 
@@ -130,6 +130,7 @@ static id swappedValue(id value) {
 
 %ctor {
     if (!SGNativeUI()) return;
+    SGApplyRequestedAccent(SGKeyAccent);
     sg_accent = chosen();
     if (sg_accent < 0) return;
     CGFloat ar, ag, ab;

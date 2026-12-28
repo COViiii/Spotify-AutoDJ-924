@@ -1,3 +1,4 @@
+#import "SGSwitchContrast.h"
 #import "SGGlassThumb.h"
 #import "SGGlass.h"
 #import <objc/runtime.h>
@@ -215,6 +216,7 @@ static const CGFloat kPullShare = 0.3, kMaxPull = 14, kPullStretch = 0.25;
     _hasTrack = YES;
     _inner.hidden = NO;
     _mini.backgroundColor = color;
+    _pill.backgroundColor = SGSwitchNeedsDarkThumb(color) ? SGSwitchDarkThumb() : UIColor.whiteColor;
     // A thin accent-coloured perimeter belongs to the held glass; the dark
     // shadow from earlier stages did not. Keep the white specular streak as
     // a separate highlight (it is not a filled green glow).

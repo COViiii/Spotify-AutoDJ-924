@@ -262,9 +262,12 @@ static void setOpen(BOOL open, BOOL animated);
     if (!_queue) {
         _queue = [[SGRQueueView alloc] initWithFrame:_stage.bounds];
         _queue.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+    if (_queue.superview != _stage) {
         [_lyrics removeFromSuperview];
         [_stage addSubview:_queue];
     }
+    if (!CGRectEqualToRect(_queue.frame, _stage.bounds)) _queue.frame = _stage.bounds;
     return _queue;
 }
 
@@ -807,6 +810,7 @@ static void restartRest(void) {
 // on a line the lines' own tap would seek to: it seeks and brings nothing back.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
     SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(sg_host, &kOverlayKey);
+    if (sg_queue) return NO;   // Accessing lyrics would remove the queue from the shared stage.
     SGRKaraokeView *lines = overlay.lyrics;
     for (UIView *v = touch.view; v; v = v.superview) {
         if ([v isKindOfClass:SGRSingButton.class]) return NO;
@@ -822,7 +826,7 @@ static void restartRest(void) {
 
 static void setAlone(BOOL alone, BOOL animated) {
     UIView *host = sg_host;
-    if (alone == sg_alone || !host || (alone && !sg_open)) return;
+    if (alone == sg_alone || !host || (alone && (!sg_open || sg_queue))) return;
     SGRLyricsLayout l = layoutIn(host);
     // Going alone needs somewhere to put the lines. Coming back never waits for it: the controls and the
     // lines' tap are given back even when the player can no longer be measured.
@@ -858,10 +862,10 @@ static void setAlone(BOOL alone, BOOL animated) {
         overlay.thumb.transform = thumbTransform(l);
         // The lines take the new height and anchor in this same spring, so the sung line holds its place on screen
         // as the stage moves (SGRKaraokeView's layoutSubviews).
-        [overlay.lyrics layoutIfNeeded];
+        if (!sg_queue) [overlay.lyrics layoutIfNeeded];
     };
     void (^fade)(void) = ^{
-        if (overlay.superview) overlay.lyrics.extrasHidden = alone;
+        if (!sg_queue && overlay.superview) overlay.lyrics.extrasHidden = alone;
         fadeControls(alone);
     };
     sg_wake.enabled = alone;
@@ -1085,11 +1089,14 @@ static void replace(void) {
         if (!existingOverlay.superview) [existingOverlay restoreCovers];
         return;
     }
-    BOOL keepsOpen = keepsLyricsOnMinimize() && !sg_queue;
+    // Spotify can replace the artwork host during a handoff without closing the player.
+    // Reattach the active queue just as we do pinned lyrics. Never read the lyrics
+    // getter while the queue is open: that getter deliberately drops the list.
+    BOOL keepsOpen = sg_queue || keepsLyricsOnMinimize();
     SGRPlayerLyricsOverlay *overlay = keepsOpen ? overlayIn(host) : objc_getAssociatedObject(host, &kOverlayKey);
     if (!overlay.superview) return;
     if (overlay.superview == host && host.subviews.lastObject != overlay) [host bringSubviewToFront:overlay];
-    if (sg_alone) {
+    if (sg_alone && !sg_queue) {
         CGRect stage = l.stage;
         l.stage = aloneStage(host, l);
         overlay.lyrics.seeksBelow = CGRectGetMinY(stage) - CGRectGetMinY(l.stage);
@@ -1109,8 +1116,9 @@ static void replace(void) {
         if (![overlay.thumb.layer animationForKey:@"opacity"]) {
             overlay.thumb.alpha = (sg_thumbKeptHidden || (sg_alone && !keepsTitle())) ? 0.0 : 1.0;
         }
-        overlay.lyrics.hidden = NO;
-        overlay.lyrics.alpha = 1.0;
+        UIView *content = sg_queue ? (UIView *)overlay.queue : (UIView *)overlay.lyrics;
+        content.hidden = NO;
+        content.alpha = 1.0;
     }
     if (!sg_queue) overlay.lyrics.frame = overlay.stage.bounds;
     [overlay hideCoverList:coverList(host, l)];

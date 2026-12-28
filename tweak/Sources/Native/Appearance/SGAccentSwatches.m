@@ -7,15 +7,15 @@
 // The preset is read off the color stored, so the hooks keep the one key they read and a color set before stays in
 // effect: -1 is Spotify's own green, any color not listed here is a custom one. The custom color is put aside while
 // a preset is in place, so the picker opens on it again.
-static const NSInteger kColors[] = {-1, SGAppleMusicBlue, SGAppleMusicRed, 0x37F200, 0xFF9F0A, 0xBF5AF2};
+static const NSInteger kColors[] = {-1, SGAppleMusicBlue, SGAppleMusicRed, 0x37F200, 0xFF9F0A, 0xBF5AF2, SGCoviAccent};
 static const NSInteger kCustom = sizeof(kColors) / sizeof(kColors[0]);   // the circle after the presets
 
 static NSArray<NSString *> *names(void) {
-    return @[@"Spotify", @"Apple Music", @"Apple Music (Classic)", @"Vitrine", @"Orange", @"Purple", @"Custom"];
+    return @[@"Spotify", @"Apple Music", @"Apple Music (Classic)", @"Vitrine", @"Orange", @"Purple", @"White", @"Custom"];
 }
 
 static NSInteger stored(void) {
-    return SGInt(SGKeyAccent, -1);
+    return SGInt(SGKeyAccent, SGCoviAccent);
 }
 
 static NSInteger chosenIndex(void) {

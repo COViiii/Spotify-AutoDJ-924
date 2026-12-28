@@ -1,4 +1,5 @@
 #import "SGAutoDJGaplessPolicy.h"
+#import "SGAutoDJMixHistory.h"
 #import "Shared/Sing/SGSingVocalActivity.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
@@ -40,11 +41,17 @@ static UIViewController *recentTransitions(void) {
     for (NSDictionary *pair in pairs.reverseObjectEnumerator) {
         if (![pair isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *observation=mixStage(pair,@"observation");
-        NSString *from=mixHistoryString(observation[@"trackTitle"]), *to=mixHistoryString(observation[@"nextTitle"]);
-        if (!from.length || !to.length) continue;
+        BOOL confirmed=SGAutoDJHistoryHasOverlap(mixStage(pair,@"audio"));
+        NSString *from=SGAutoDJHistoryTitle(observation[@"trackTitle"]), *to=SGAutoDJHistoryTitle(observation[@"nextTitle"]);
+        BOOL named=from.length && to.length;
+        if (!confirmed && !named) continue;
+        // Spotify may have sent the titles after the initial queue snapshot.
+        // Keep a real audio result visible without exposing either track URI.
+        if (!from) from=SGL(@"Unknown track");
+        if (!to) to=SGL(@"Unknown track");
         NSDictionary *analysis=mixStage(pair,@"analysis"), *publication=mixStage(pair,@"publication");
         NSString *result=nil;
-        if (mixStage(pair,@"audio")) result=@"Overlap detected in audio";
+        if (confirmed) result=@"Overlap detected in audio";
         else if (mixStage(pair,@"mixingSignal")) result=@"Player reported Mixing";
         else if (mixStage(pair,@"readySignal")) result=@"Prepared for playback";
         else if ([analysis[@"outcome"] isEqual:@"timed-out"] || [publication[@"outcome"] isEqual:@"timed-out"])
@@ -71,6 +78,12 @@ static UIViewController *recentTransitions(void) {
         if (technique.length && overlap.doubleValue>0)
             subtitle=[NSString stringWithFormat:@"%@ · %@ · %.1f s",result,[technique stringByReplacingOccurrencesOfString:@"-" withString:@" "],overlap.doubleValue];
         NSString *title=[NSString stringWithFormat:@"%@ → %@",from,to];
+        NSNumber *when=confirmed ? pair[@"audio"][@"time"] : nil;
+        if (!named && [when isKindOfClass:NSNumber.class] && isfinite(when.doubleValue) && when.doubleValue>0) {
+            NSString *time=[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:when.doubleValue]
+                dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
+            title=[title stringByAppendingFormat:@" · %@",time];
+        }
         SGModRow *row=SGPageRow(title,^{
             NSMutableArray *details=[NSMutableArray arrayWithObject:SGStatRow(@"Result",^{return result;})];
             if (technique.length) [details addObject:SGStatRow(@"Planned effect",^{
@@ -123,7 +136,7 @@ static UIViewController *recentTransitions(void) {
             NSDictionary *identity = pair[@"pair"];
             NSString *key = [identity isKindOfClass:NSDictionary.class] ?
                 SGAutoDJPairPreferenceKey(identity[@"uri"], identity[@"nextURI"]) : nil;
-            if (key) {
+            if (key && named) {
                 NSArray *labels = @[@"Automatic", @"Beat-matched dance", @"Hip-hop", @"Pop",
                                     @"Filtered crossfade", @"Smart crossfade", @"Block Smart AutoDJ"];
                 NSArray *values = @[@"", @"dance", @"hip-hop", @"pop", @"filter", @"crossfade", @"blocked"];

@@ -1,4 +1,5 @@
 #import "Shared/Player/SGAccount.h"
+#import "SGAutoDJSessionPolicy.h"
 #import "SGAutoDJTaste.h"
 #import "SGAutoDJClubOrder.h"
 #import <objc/message.h>
@@ -190,6 +191,8 @@ BOOL SGAutoDJPortableHost(void) {
 BOOL SGAutoDJUsesPlayerRuntime(void) { return sg_supported; }
 static __weak id sg_transport;
 static NSInteger sg_transportPriority;
+static _Atomic uint64_t sg_transportGeneration;
+static dispatch_block_t sg_installCoordinator;
 // The initial context mode is owned separately from per-track recipe leases.
 // A unique context marker prevents OFF from restoring another owner's mode.
 static NSString *const SGInitialModeOwnerKey=@"vitrine.autodj.initial-mode-owner";
@@ -4953,7 +4956,10 @@ static void transportSeen(id transport, NSString *service, NSString *method) {
 #endif
     if (![service isEqual:@"spotify.player.esperanto.proto.ContextPlayer"] &&
         ![service isEqual:@"spotify.playlist_esperanto.proto.PlaylistPlayService"]) return;
+    uint64_t generation=sg_transportGeneration;
+    if (!SGAutoDJSessionCanBind(generation,generation,SGAccountSignedIn())) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!SGAutoDJSessionCanBind(generation,sg_transportGeneration,SGAccountSignedIn())) return;
         BOOL bridge=[transport isKindOfClass:objc_getClass("SPTEsperantoTransportBridgeImpl")];
         NSInteger priority=bridge ? 2 : 1;
         // A queue read issued by AutoDJ must never promote its own transport.
@@ -5736,9 +5742,11 @@ static NSData *forwardedRawInitialModeCleanup(NSString *service,NSString *method
 static __weak id sg_stateClient;
 static BOOL sg_clientReturnsLifetime;
 static void observeSearchClient(id instance) {
+    uint64_t generation=sg_transportGeneration;
+    if (!SGAutoDJSessionCanBind(generation,generation,SGAccountSignedIn())) return;
     __weak id client=instance;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (client) {
+        if (client && SGAutoDJSessionCanBind(generation,sg_transportGeneration,SGAccountSignedIn())) {
             sg_stateClient=client; sg_clientSeenAt=NSProcessInfo.processInfo.systemUptime;
             SGAutoDJReportStage(@"stateClient",@"observed");
         }
@@ -5994,6 +6002,50 @@ static BOOL methodMatches(Class cls, NSString *selector, const char *result, NSA
     return YES;
 }
 
+static void detachSessionTransport(void) {
+    // The ordered queue and queue witness retain the transport, even after
+    // invalidate. Without detaching it, a new bridge of equal priority loses.
+    [sg_queueWitness setTransport:nil];
+    [sg_refreshQueue setTransport:nil];
+    [sg_sourceDurationProbe setTransport:nil];
+    [sg_streaming setTransport:nil];
+    sg_transport=nil;
+    sg_transportPriority=0;
+    sg_stateClient=nil;
+}
+
+void SGAutoDJStreamingEndSession(void) {
+    NSCAssert(NSThread.isMainThread, @"Account changes arrive on main");
+    ++sg_transportGeneration;
+    atomic_store(&sg_wanted, false);
+    SGAutoDJStreamingCancel();
+    SGAutoDJMenuEndSession();
+    detachSessionTransport();
+    sg_clientSeenAt=sg_searchSentAt=0;
+    sg_badgeHandoffPair=nil;
+    sg_badgeHandoffPlaybackID=nil;
+    sg_replayPair=sg_replayFeedback=nil;
+    sg_replayRoute=sg_restartRoute=nil;
+    sg_replayUntil=sg_restartUntil=0;
+    sg_restartPlayback=sg_restartUID=sg_restartURI=nil;
+    sg_hasObservedPlaybackState=NO;
+    sg_lastObservedPlaybackOccurrence=nil;
+    ++sg_cachedContextPolicyGeneration;
+    scheduleCachedContextPolicyRead(nil);
+    sg_cachedContextPolicyStatus=nil;
+    sg_initialModeContext=nil;
+    sg_initialModeOwner=sg_initialModeSession=sg_seedOccurrence=sg_priorSearchPlayback=nil;
+    sg_refreshOwner=sg_refreshSession=nil;
+    sg_initialModeUpdate=nil;
+    sg_initialModeTracksBaseline=sg_initialModeProviderFlagsBaseline=sg_initialModeRestorationMetadata=nil;
+    sg_initialModeCleanupSubmitted=sg_initialModeContextMayBeStale=NO;
+    sg_initialModeState=@"idle";
+    sg_heldParentCleanupBinding=nil;
+    // Operations owned by the former session cannot be replayed or restored
+    // into this one. Replace the coordinator, keeping one observer and timer.
+    if (sg_installCoordinator) sg_installCoordinator();
+}
+
 // Only the validated image may use direct controller bindings. Other tested
 // hosts share the queue, recipe, acknowledgement and presentation runtime.
 %ctor {
@@ -6046,6 +6098,8 @@ static BOOL methodMatches(Class cls, NSString *selector, const char *result, NSA
     if (direct) SGAutoDJOutgoingTransitionPrepareRouting();
     dispatch_async(dispatch_get_main_queue(), ^{
         if (direct) SGAutoDJCachedContextReaderStart();
+        sg_installCoordinator = ^{
+        const uint64_t sessionGeneration=sg_transportGeneration;
         sg_queueWitness=[[SGAutoDJQueueWitness alloc] initWithSnapshot:^{return rawSnapshot();}
             clock:^{return NSProcessInfo.processInfo.systemUptime;}];
         sg_queueWitness.didUpdate=^{SGAutoDJStreamingRefresh();};
@@ -6059,7 +6113,9 @@ static BOOL methodMatches(Class cls, NSString *selector, const char *result, NSA
             request:^NSData *(NSArray *uris){return SGAutoDJTrackDurationRequest(uris);}];
         sg_sourceDurationProbe.didUpdate=^{SGAutoDJStreamingRefresh();};
         if(sg_transport){[sg_refreshQueue setTransport:sg_transport];[sg_sourceDurationProbe setTransport:sg_transport];}
-        sg_streaming = [[SGAutoDJStreamingRuntime alloc] initWithSnapshot:^{ return snapshot(); }
+        sg_streaming = [[SGAutoDJStreamingRuntime alloc] initWithSnapshot:^{
+            return sessionGeneration==sg_transportGeneration ? snapshot() : @{};
+        }
             clock:^{ return NSProcessInfo.processInfo.systemUptime; }
             event:^(NSString *message) {
                 SGLog(@"autodj: %@", message);
@@ -6404,6 +6460,8 @@ static BOOL methodMatches(Class cls, NSString *selector, const char *result, NSA
         }];
         }
         if (sg_transport) { [sg_queueWitness setTransport:sg_transport];[sg_refreshQueue setTransport:sg_transport];[sg_sourceDurationProbe setTransport:sg_transport];[sg_streaming setTransport:sg_transport]; }
+        };
+        sg_installCoordinator();
         for (NSString *name in @[SGAutoDJMusicMapDidChangeNotification,SGKaraokeLinesKeptNotification]) {
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
                 if (![note.object isKindOfClass:NSString.class]) return;

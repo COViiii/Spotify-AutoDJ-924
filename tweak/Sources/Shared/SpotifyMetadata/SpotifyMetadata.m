@@ -26,6 +26,21 @@ static void ask(NSString *address, NSString *type, NSDictionary<NSString *, NSSt
     });
 }
 
+// Do not carry a request across a sign-out while Spotify is still loading its
+// request headers. Use the same service and headers as the existing lookups.
+void SGSpotifyAutoplayContext(NSData *body, BOOL (^current)(void), void (^done)(id, NSInteger)) {
+    if (!body.length || !current()) { done(nil, 0); return; }
+    SGSpclientHeaders(^(__unused NSDictionary *headers) {
+        if (!current()) { done(nil, 0); return; }
+        ask(@"https://spclient.wg.spotify.com/context-resolve/v1/autoplay", @"application/x-protobuf",
+            @{@"Accept": @"application/json"}, body, ^(NSData *data, NSInteger status, NSError *error) {
+            id json = !error && status == 200 && data.length && data.length <= 4 * 1024 * 1024
+                ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{ done(json, status); });
+        });
+    });
+}
+
 void SGSpotifyMetadata(NSData *body, void (^done)(NSData *data, NSInteger status, NSError *error)) {
     ask(@"https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata", @"application/x-protobuf", nil, body, done);
 }

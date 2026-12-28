@@ -60,8 +60,8 @@ static void SGRecordMixEvent(NSDictionary *s, NSString *stage, NSString *outcome
         for (NSString *key in @[@"airPlay",@"localOutput"])
             if ([s[key] isKindOfClass:NSNumber.class]) event[key]=s[key];
         for (NSString *key in @[@"trackTitle",@"nextTitle"]) {
-            NSString *title=SGText(s[key]);
-            if (title.length && title.length<=512) event[key]=[title copy];
+            NSString *title=SGAutoDJHistoryTitle(s[key]);
+            if (title) event[key]=[title copy];
         }
     }
     if (SGText(reason).length) event[@"reason"]=[reason substringToIndex:MIN(reason.length, 320u)];
@@ -120,6 +120,13 @@ static void SGRecordMixEvent(NSDictionary *s, NSString *stage, NSString *outcome
         }];
         NSMutableDictionary *record=index==NSNotFound ? [@{@"pair":identity,@"firstSeenAt":@(time)} mutableCopy] :
             [records[index] mutableCopy];
+        if ([stage isEqual:@"observation"] && [record[stage] isKindOfClass:NSDictionary.class]) {
+            NSDictionary *previous=record[stage][@"details"];
+            if ([previous isKindOfClass:NSDictionary.class]) {
+                for (NSString *key in @[@"trackTitle",@"nextTitle"])
+                    if (!event[key] && SGAutoDJHistoryTitle(previous[key])) event[key]=previous[key];
+            }
+        }
         if ([record[stage][@"details"] isEqual:event]) return;
         record[stage]=@{@"time":@(time),@"details":event};
         NSMutableArray *updated=[records mutableCopy];
@@ -1302,6 +1309,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     NSMutableSet<NSArray *> *_musicalEvidenceSources;
     NSUInteger _musicalRevision;
     NSArray *_historyGatePair;
+    unsigned _historyObservedFields;
     NSMutableSet<NSString *> *_historyGateReasons;
     NSArray *_lastCleanupGate;
 #if SG_DRIVER
@@ -1848,6 +1856,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     if (![s[@"enabled"] boolValue] || !SGHasIdentity(s)) return;
     if (!SGSamePair(s,_historyGatePair)) {
         _historyGatePair=SGPair(s);
+        _historyObservedFields=0;
         _historyGateReasons=[NSMutableSet set];
         _lastCleanupGate=nil;
     }
@@ -7853,11 +7862,21 @@ static void SGClearInheritedReplayWireEvidence(void) {
     if (_clubProposal) [self clubProposalReady:s at:now];
     [self prepareUpcomingCandidates:s now:now];
     [self prepareClubOrder:s now:now];
-    if ([s[@"enabled"] boolValue] && [s[@"playing"] boolValue] && SGHasIdentity(s) && !SGSamePair(s,_historyGatePair)) {
-        _historyGatePair=SGPair(s);
-        _historyGateReasons=[NSMutableSet set];
-        _lastCleanupGate=nil;
-        SGRecordMixEvent(s,@"observation",@"current-and-next-visible",nil,nil);
+    if ([s[@"enabled"] boolValue] && [s[@"playing"] boolValue] && SGHasIdentity(s)) {
+        if (!SGSamePair(s,_historyGatePair)) {
+            _historyGatePair=SGPair(s);
+            _historyObservedFields=0;
+            _historyGateReasons=[NSMutableSet set];
+            _lastCleanupGate=nil;
+        }
+        // At most the original observation and two late titles per pair.
+        // The player can report each name in a different callback.
+        unsigned fields=1u | (SGAutoDJHistoryTitle(s[@"trackTitle"]) ? 2u : 0u) |
+            (SGAutoDJHistoryTitle(s[@"nextTitle"]) ? 4u : 0u);
+        if (fields & ~_historyObservedFields) {
+            _historyObservedFields |= fields;
+            SGRecordMixEvent(s,@"observation",@"current-and-next-visible",nil,nil);
+        }
     }
     if([self canHoldReadyPairWhilePaused:s]){
         _mixingPresentation=_mixingStatus=nil;

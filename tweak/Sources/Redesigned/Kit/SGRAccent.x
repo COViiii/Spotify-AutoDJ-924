@@ -154,6 +154,7 @@ UIColor *SGRInkOnAccent(UIColor *accent) {
 
 %ctor {
     if (!SGRedesignedUI()) return;
+    SGApplyRequestedAccent(SGRKeyAccent);
     sg_accent = chosen();
     if (sg_accent >= 0) %init;
 }

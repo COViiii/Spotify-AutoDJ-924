@@ -1,6 +1,8 @@
 #import "Core/SGCore.h"
 #import "PlayerState.h"
 #import "PlayerVoice.h"
+#import "SGAccount.h"
+#import <stdatomic.h>
 
 NSString *SGURIString(id uri) {
     if ([uri isKindOfClass:NSString.class]) return uri;
@@ -15,7 +17,9 @@ static BOOL sg_stateSeen;
 static NSString *sg_stateTrack, *sg_stateContext;
 static int sg_stateBits;
 // Set once the now playing platform has reported; the mod's own observer on the player stands down.
-static BOOL sg_platformReported = NO;
+static BOOL sg_platformReported = NO, sg_signedOut;
+static __weak id sg_player;
+static _Atomic NSUInteger sg_session;
 static SPTPlayerState *(*sg_lens)(SPTPlayerState *);
 
 void SGSetPlayerStateLens(SPTPlayerState *(*lens)(SPTPlayerState *state)) {
@@ -79,11 +83,24 @@ void SGReportPlayerStateAgain(void) {
     if (sg_playerState) publish(sg_playerState);
 }
 
-static void report(id state, BOOL platform) {
+// A login may construct a new player while a screen still owns the old one. The
+// now-playing observer supplies both the authoritative state and its sender.
+// Never hand a new song to a listener that can only query the previous player.
+static void report(id state, id platform, id player) {
     if (![state isKindOfClass:objc_getClass("SPTPlayerState")]) return;
+    NSUInteger session = atomic_load(&sg_session);
     dispatch_block_t apply = ^{
-        if (platform) sg_platformReported = YES;
-        else if (sg_platformReported) return;
+        if (session != atomic_load(&sg_session) || sg_signedOut || !player) return;
+        if (platform) {
+            if ([player isKindOfClass:objc_getClass("SPTEsperantoPlayer")] && sg_player != player) {
+                sg_player = player;
+                sg_stateSeen = NO;   // even when resuming the exact same track
+            }
+            sg_platform = platform;
+            sg_platformPlayer = player;
+            sg_platformState = state;
+            sg_platformReported = YES;
+        } else if (sg_platformReported || player != sg_player) return;
         publish(state);
     };
     if (NSThread.isMainThread) apply();
@@ -95,12 +112,11 @@ static void report(id state, BOOL platform) {
 
 @implementation SGPlayerObserver
 - (void)player:(id)player stateDidChange:(id)state {
-    report(state, NO);
+    report(state, nil, player);
 }
 @end
 
 static SGPlayerObserver *sg_ownObserver;
-static __weak id sg_player;
 
 id SGPlayer(void) {
     return sg_player;
@@ -108,41 +124,57 @@ id SGPlayer(void) {
 
 %hook _TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation
 - (void)player:(id)player stateDidChange:(id)state {
-    if (NSThread.isMainThread && [state isKindOfClass:objc_getClass("SPTPlayerState")]) {
-        sg_platform = self;
-        sg_platformPlayer = player;
-        sg_platformState = state;
-    }
     id shown = sg_lens && [state isKindOfClass:objc_getClass("SPTPlayerState")] ? sg_lens(state) : state;
     %orig(player, SGPlayerVoiceShown(shown ?: state));
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SGLog(@"player state: from %@, a %@, on the main thread %d", [player class], [state class], NSThread.isMainThread);
     });
-    report(state, YES);
+    report(state, self, player);
 }
 %end
 
-// Observers are added from several threads as the app starts; the first player seen is the one
-// watched, the way KaraokeSource.x takes the first player the app asks.
+// A fallback for startup, before Now Playing sees the first state. Observe one
+// player per session, not one for the lifetime of the process. Never compete
+// with the authoritative observer if it has already delivered a report.
 %hook SPTEsperantoPlayer
 - (void)addPlayerObserver:(id)observer {
     %orig;
+    if ([observer isKindOfClass:SGPlayerObserver.class]) return;
     id player = self;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-            sg_player = player;
-            sg_ownObserver = [SGPlayerObserver new];
-            [(id<SPTPlayer>)player addPlayerObserver:sg_ownObserver];
-            id state = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
-            if (state) report(state, NO);
-        });
+    NSUInteger session = atomic_load(&sg_session);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (session != atomic_load(&sg_session) || sg_signedOut || sg_player) return;
+        sg_player = player;
+        sg_stateSeen = NO;
+        sg_platformReported = NO;
+        sg_ownObserver = [SGPlayerObserver new];
+        [(id<SPTPlayer>)player addPlayerObserver:sg_ownObserver];
+        id state = [player respondsToSelector:@selector(state)] ? [(id<SPTPlayer>)player state] : nil;
+        if (state) report(state, nil, player);
     });
 }
 %end
 
+static void changedAccount(void) {
+    static NSString *account;
+    NSString *next = SGAccount();
+    BOOL ended = account && ![account isEqual:next];
+    account = [next copy];
+    sg_signedOut = !next.length;
+    if (!ended && !sg_signedOut) return;
+    atomic_fetch_add(&sg_session, 1);
+    sg_platformReported = sg_stateSeen = NO;
+    sg_player = sg_platform = sg_platformPlayer = nil;
+    sg_ownObserver = nil;
+    sg_platformState = sg_playerState = nil;
+    sg_stateTrack = sg_stateContext = nil;
+}
+
 %ctor {
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:SGAccountChanged object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+        changedAccount();
+    }];
     SGRequireClasses(@[@"_TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation", @"SPTEsperantoPlayer", @"SPTPlayerState"]);
 }

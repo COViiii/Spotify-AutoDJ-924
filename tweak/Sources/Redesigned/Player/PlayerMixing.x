@@ -676,9 +676,9 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
     [CATransaction setDisableActions:YES];
     if (!_pulseLayer) {
         _pulseLayer = [CALayer layer];
-        UIColor *mint = [UIColor colorWithRed:0.48 green:1 blue:0.83 alpha:1];
-        _pulseLayer.backgroundColor = mint.CGColor;
-        _pulseLayer.shadowColor = mint.CGColor;
+        // Both clock owners use a white pulse, even while Canvas changes hue.
+        _pulseLayer.backgroundColor = UIColor.whiteColor.CGColor;
+        _pulseLayer.shadowColor = UIColor.whiteColor.CGColor;
         _pulseLayer.shadowOffset = CGSizeZero;
         _pulseLayer.shadowRadius = 5;
         _pulseLayer.shadowOpacity = .9;

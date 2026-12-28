@@ -12,6 +12,10 @@ void SGAutoDJSetDepth(float depth);
 void SGAutoDJToggleFavorite(NSDictionary *pair);
 // Any thread: invalidate pending analysis before forwarding a native control command.
 void SGAutoDJStreamingCancel(void);
+// Main thread, only when leaving a signed-in account. A pause or a new
+// track is not a session boundary.
+void SGAutoDJStreamingEndSession(void);
+void SGAutoDJMenuEndSession(void);
 // Read-only diagnostics. Marshals to main when necessary.
 NSDictionary *SGAutoDJStreamingStatus(void);
 // The player observes these states on main. 0 hidden, 1 ready, 2 audible overlap.

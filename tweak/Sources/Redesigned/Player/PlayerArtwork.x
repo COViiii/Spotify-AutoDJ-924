@@ -183,37 +183,45 @@ UIImage *SGRPlayerCoverPicture(void) {
 // A single pass-through image over the carousel keeps A visible after Spotify starts
 // replacing its cells with B. It must never cover the lyrics, a motion clip or the player morph.
 static __weak UIImageView *sg_mixCover;
+static NSString *sg_mixCoverURI;
 static void syncMixCover(void) {
     NSString *held = SGAutoDJPlayerHeldOutgoingURI();
-    UIView *list = held.length ? SGRPlayerCoverList() : nil;
-    UIView *host = list.superview;
-    NSString *uri = nil;
-    UIImage *picture = host.window ? SGRNowPlayingArtwork(&uri, NULL) : nil;
-    CGRect frame = picture ? SGRPlayerCoverFrameIn(host) : CGRectNull;
-    if (!picture || ![uri isEqualToString:held] || CGRectIsEmpty(frame) || SGRPlayerCoverReplaced() ||
-        SGRPlayerLyricsOpen() || SGRPlayerQueueOpen() || SGRPlayerIsTransitioning()) {
+    BOOL blocked = SGRPlayerLyricsOpen() || SGRPlayerQueueOpen() || SGRPlayerIsTransitioning();
+    if (sg_mixCover && (blocked || SGRPlayerCoverReplaced() || ![sg_mixCoverURI isEqualToString:held])) {
         UIImageView *previous = sg_mixCover;
         sg_mixCover = nil;
-        if (previous && !held.length && !SGRReduceMotion() && previous.window && !SGRPlayerIsTransitioning()) {
+        sg_mixCoverURI = nil;
+        if (!held.length && !blocked && !SGRReduceMotion() && previous.window) {
             [UIView animateWithDuration:SGRCrossfade delay:0 options:UIViewAnimationOptionAllowUserInteraction
                 animations:^{previous.alpha = 0;} completion:^(__unused BOOL done) { [previous removeFromSuperview]; }];
         } else [previous removeFromSuperview];
-        return;
     }
+    if (!held.length || blocked || SGRPlayerCoverReplaced()) return;
+    // A cell can disappear for a layout pass, or slide off to the side as B takes
+    // its place. Keep A's existing pixels and position until there is a usable frame.
     UIImageView *overlay = sg_mixCover;
-    if (!overlay || overlay.superview != host) {
-        [overlay removeFromSuperview];
+    UIView *list = SGRPlayerCoverList();
+    UIView *host = list.superview;
+    if (!host.window) return;
+    CGRect frame = SGRPlayerCoverFrameIn(host);
+    if (CGRectIsEmpty(frame)) return;
+    frame.origin.x = CGRectGetMidX([host convertRect:list.bounds fromView:list]) - CGRectGetWidth(frame) / 2;
+    if (!overlay) {
+        NSString *uri = nil;
+        UIImage *picture = SGRNowPlayingArtwork(&uri, NULL);
+        if (!picture || ![uri isEqualToString:held]) return;
         overlay = [[UIImageView alloc] initWithFrame:frame];
+        overlay.image = picture;
         overlay.userInteractionEnabled = NO;
         overlay.isAccessibilityElement = NO;
         overlay.contentMode = UIViewContentModeScaleAspectFill;
         overlay.layer.cornerCurve = kCACornerCurveContinuous;
         overlay.clipsToBounds = YES;
-        [host insertSubview:overlay aboveSubview:list];
+        sg_mixCoverURI = [held copy];
         sg_mixCover = overlay;
     }
+    if (overlay.superview != host) [host insertSubview:overlay aboveSubview:list];
     overlay.layer.cornerRadius = SGRPlayerCoverRadius() * SGRPlayerCoverScale();
-    if (overlay.image != picture) overlay.image = picture;
     if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
 }
 
@@ -562,6 +570,7 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
     SGRObservePlayerTransition(sg_artworkWatcher, ^(id owner) {
         [sg_mixCover removeFromSuperview];
         sg_mixCover = nil;
+        sg_mixCoverURI = nil;
     }, ^(id owner) {
         if (SGAutoDJPlayerMixPresentationState()) syncMixCover();
     });

@@ -121,7 +121,7 @@ static uint64_t SGPlayerSourceEpoch(void){return 11;}
 static uint64_t SGAutoDJControlEpochRead(void){return 7;}
 static AudioUnit SGPlayerMusicOutput(void){return (AudioUnit)0x1234;}
 static BOOL SGAutoDJTempoOutputArmed(void){return NO;}
-static BOOL SGSingOn(void){return NO;}
+static BOOL SGSingBlocksAutoDJ(void){return NO;}
 static BOOL SGMixAudioWitnessIncomingSolo(uint64_t epoch){(void)epoch;return NO;}
 static int witnessTicks;
 static int SGMixAudioWitnessConfirmedTicks(uint64_t epoch){(void)epoch;return witnessTicks;}

@@ -6,8 +6,11 @@
 #import "Shared/SpotifyPrefs/SpotifyPrefs.h"
 #import "AutoMix.h"
 #import "StreamingAutoDJ.h"
+#import "SGAutoDJSessionPolicy.h"
 
 static __weak SPTCoreProductState *sg_productState;
+static _Atomic uint64_t sg_accountRevision;
+static _Atomic BOOL sg_waitsForBlends;
 
 // Made once per session, as the account is known. Its argument is the core's C++ object, not an Objective-C one.
 %hook SPTCoreProductState
@@ -32,7 +35,7 @@ BOOL SGTransitionSettingsRead(SGTransitionSettings *settings) {
 BOOL SGTransitionSettingsKept(SGTransitionSettings *settings) {
     SGSpotifyBlends kept = SGSpotifyKeptBlends();
     *settings = (SGTransitionSettings){kept.automix, kept.crossfade, kept.milliseconds};
-    return kept.known;
+    return kept.known && !sg_waitsForBlends;
 }
 
 BOOL SGTransitionSettingsWrite(SGTransitionSettings settings) {
@@ -119,6 +122,22 @@ void SGAutoMixApply(BOOL on) {
     SGAutoDJStreamingRefresh();
 }
 
+// Do not use another account's cached switches. The preferences queue is
+// serial: its read posts the cache update to main before this completion.
+// If Spotify has yet to load preferences, reconcileWhenLoaded tries again.
+static void refreshAccountBlends(void) {
+    uint64_t revision = sg_accountRevision;
+    SGSpotifyReadBlends();
+    dispatch_async(SGSpotifyPreferencesQueue(), ^{
+        if (revision != sg_accountRevision || !SGAccountSignedIn() || !SGSpotifyPreferences()) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (revision != sg_accountRevision || !SGAccountSignedIn() || !SGSpotifyKeptBlends().known) return;
+            sg_waitsForBlends = NO;
+            SGAutoDJStreamingRefresh();
+        });
+    });
+}
+
 // The saved array is there exactly while the switch has taken effect, so a mismatch is a switch flipped before
 // Spotify's settings were read. Reapplying an applied switch would undo a change made since in Settings > Playback.
 void SGAutoMixReconcile(void) {
@@ -136,6 +155,7 @@ void SGAutoMixReconcile(void) {
             SGTransitionSettingsWrite(current);
         }
     }
+    if (sg_waitsForBlends) refreshAccountBlends();
 }
 
 SGAutoMixStyle SGAutoMixCurrentStyle(void) {
@@ -286,12 +306,24 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
     %init;
     SGRequireClasses(@[@"SPTCoreProductState"]);
     if (SGFlag(SGKeyAutoMix, NO)) startProbe();
+    __block NSString *previous = [SGAccount() copy];
     [NSNotificationCenter.defaultCenter addObserverForName:SGAccountChanged object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
-        // Signed out, the settings read are the last account's; the next one's are read when it signs in (SpotifyPrefs.x).
-        if (!SGAccountSignedIn()) {
-            sg_waitsForAccount = NO;
-            if (SGFlag(SGKeyAutoMix, NO)) SGAutoDJStreamingCancel();
+        NSString *account = [SGAccount() copy];
+        BOOL departed = SGAutoDJSessionDeparted(previous, account);
+        previous = account;
+        if (departed) {
+            ++sg_accountRevision;
+            sg_waitsForBlends = YES;
+            SGAutoDJStreamingEndSession();
         }
-        else if (sg_waitsForAccount) dispatch_async(SGSpotifyPreferencesQueue(), ^{ SGAutoMixReconcile(); });
+        if (!account.length) { sg_waitsForAccount = NO; return; }
+        // A re-login can reuse the preferences instance, without another init.
+        if (sg_waitsForAccount || sg_waitsForBlends) {
+            uint64_t revision = sg_accountRevision;
+            dispatch_async(SGSpotifyPreferencesQueue(), ^{
+                if (revision == sg_accountRevision && SGAccountSignedIn() && SGSpotifyPreferences())
+                    SGAutoMixReconcile();
+            });
+        }
     }];
 }

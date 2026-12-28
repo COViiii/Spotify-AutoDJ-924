@@ -22,6 +22,7 @@
 //     motion   Animated artwork: a clip (HARNESS_CANVAS_FILE, an mp4) that comes in before the player has
 //              laid out, then the field, the lyrics, a field built again, the menu's switch and the player
 //              closed, each step checked; the log ends with motion checks n of m right -- PASS or FAIL
+//     mixart   AutoDJ's visual handoff with a cached Canvas (HARNESS_CANVAS_FILE, an mp4). See mixart.m.
 //     catalog  Apple Music's catalog behind a stub: the search term without the edition, the album of the same
 //              name first, and the pause after a 429; the log says PASS or FAIL
 //     settings the redesign's Player page (PlayerSettings.m) over the player with the clip of `motion`: the
@@ -84,6 +85,7 @@ NSUInteger SGRHarnessDJRefused(void);
 void SGRHarnessDJAsked(BOOL asked);
 
 void SGRHarnessRunQueue(UIWindow *window);   // queue.m
+void SGRHarnessRunMixArtwork(UIView *covers, UIView *tilt, NSString *imageB, NSString *imageC);   // mixart.m
 extern NSMutableArray<NSNumber *> *sg_harnessTaps;   // stubs.m
 void SGRHarnessRunPodcast(UIWindow *window, UIView *list, UIView *title);
 void SGRHarnessRunAutoplay(UIWindow *window);
@@ -1013,6 +1015,11 @@ static UIViewController *playerPage(void) {
     else if ([scenario() isEqualToString:@"indicator"]) [self runIndicatorChecks];
     else if ([scenario() isEqualToString:@"turnedtitle"]) [self runTurnedTitleChecks];
     else if ([scenario() isEqualToString:@"motion"]) [self runMotionChecks];
+    else if ([scenario() isEqualToString:@"mixart"]) {
+        serve(imageURI(@"bbbb"), solid(UIColor.blueColor), 0.1, NO);
+        serve(imageURI(@"cccc"), solid(UIColor.orangeColor), 0.1, NO);
+        SGRHarnessRunMixArtwork(_covers, _tilt, imageURI(@"bbbb"), imageURI(@"cccc"));
+    }
     else if ([scenario() isEqualToString:@"catalog"]) [self runCatalogChecks];
     else if ([scenario() isEqualToString:@"badge"]) [self runBadgeChecks];
     else if ([scenario() isEqualToString:@"cover"]) [self runCoverChecks];
@@ -3919,6 +3926,12 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
     if ([scenario() isEqualToString:@"motion"] || [scenario() isEqualToString:@"settings"]) {
         [NSUserDefaults.standardUserDefaults setInteger:3 forKey:@"spotifyglass.redesign.player.background"];
         setenv("HARNESS_CANVAS", "https://canvas.harness/clip.mp4", 1);
+        [NSURLProtocol registerClass:SGRHarnessPictureServer.class];
+    }
+    if ([scenario() isEqualToString:@"mixart"]) {
+        [NSUserDefaults.standardUserDefaults setInteger:SGRPlayerBackgroundAnimated forKey:SGRKeyPlayerBackground];
+        [NSUserDefaults.standardUserDefaults setInteger:0 forKey:SGRKeyPlayerCoverShape];
+        unsetenv("HARNESS_CANVAS");
         [NSURLProtocol registerClass:SGRHarnessPictureServer.class];
     }
     Method original = class_getClassMethod(NSURLSessionConfiguration.class, @selector(defaultSessionConfiguration));

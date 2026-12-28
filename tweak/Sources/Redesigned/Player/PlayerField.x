@@ -66,9 +66,13 @@ void SGRPlayerHoldField(void) {
 // white wall behind a pink subject has the wall as the whole's color, too gray to give an accent.
 static void followCover(UIImage *image, NSString *identity) {
     static NSString *followed;
+    static NSUInteger revision;
     if (!SGRPlayerFollowsCover() || !image || (identity && [identity isEqualToString:followed])) return;
-    followed = identity;
+    followed = [identity copy];
+    NSUInteger request = ++revision;
     [SGRPalette paletteForImage:image request:(SGRPaletteRequest){.flow = YES} completion:^(SGRPalette *palette) {
+        // A previous Canvas poster can finish decoding after the new cover.
+        if (request != revision || !SGRPlayerFollowsCover()) return;
         UIColor *best = nil;
         CGFloat bestSaturation = -1;
         for (UIColor *color in palette.flowColors) {

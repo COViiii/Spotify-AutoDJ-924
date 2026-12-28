@@ -6,6 +6,7 @@
 #import "Shared/AlbumQueue/AlbumQueue.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/SGQueueEdit.h"
 #import "Shared/SpotifyMetadata/SGExtendedMetadata.h"
 #import "Player.h"
 #import "PlayerQueue.h"
@@ -85,10 +86,14 @@ static NSString *sg_notice;
 @property (nonatomic, strong) SPTPlayerQueueImplementation *held;
 @property (nonatomic, weak) id observer;
 @property (nonatomic, copy) NSString *skipped;
-@property (nonatomic) NSUInteger writes;
+@property (nonatomic) NSUInteger writes, reads;
+@property (nonatomic) BOOL deferReads;
+@property (nonatomic, copy) void (^reply)(id);
 @end
 @implementation SGRHarnessQueuePlayer
 - (void)getQueueWithCallback:(void (^)(id))callback {
+    self.reads++;
+    if (self.deferReads) { self.reply = callback; return; }
     SPTPlayerQueueImplementation *queue = [self.held copy];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{ callback(queue); });
 }
@@ -240,6 +245,45 @@ static BOOL act(UICollectionViewCell *cell, NSString *name) {
 static UICollectionView *listIn(UIWindow *window) {
     return (UICollectionView *)SGFirstView(find(window, SGRQueueView.class), ^BOOL(UIView *view) { return [view isKindOfClass:UICollectionView.class]; });
 }
+// Chain delays from the previous interaction. Presenting the system's share
+// sheet on a cold simulator can block the main thread for several seconds.
+// Registering absolute deadlines makes subsequent taps fire all at once.
+typedef void (^HarnessThen)(double, dispatch_block_t);
+typedef void (^HarnessStep)(dispatch_block_t);
+static void runNext(NSMutableArray<HarnessStep> *steps) {
+    if (!steps.count) return;
+    HarnessStep step = steps.firstObject;
+    [steps removeObjectAtIndex:0];
+    step(^{ runNext(steps); });
+}
+static HarnessThen sequence(void) {
+    NSMutableArray<HarnessStep> *steps = [NSMutableArray array];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ runNext(steps); });
+    return ^(double wait, dispatch_block_t block) {
+        [steps addObject:[^(dispatch_block_t finish) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                block();
+                finish();
+            });
+        } copy]];
+    };
+}
+
+// Do the same scroll a listener needs on a smaller display. Leave rowNamed
+// limited to visible cells so checks about what is on screen stay meaningful.
+static void reveal(UIWindow *window, SGQueuePart part, NSInteger index) {
+    UICollectionView *list = listIn(window);
+    UICollectionViewDiffableDataSource *data = (id)list.dataSource;
+    NSInteger section = [data.snapshot indexOfSectionIdentifier:@(part)];
+    if (section == NSNotFound || section >= list.numberOfSections || index >= [list numberOfItemsInSection:section]) return;
+    NSIndexPath *path = [NSIndexPath indexPathForItem:index inSection:section];
+    CGRect row = [list layoutAttributesForItemAtIndexPath:path].frame;
+    if (!CGRectContainsRect(CGRectInset(list.bounds, 0, 8), row)) {
+        [list scrollToItemAtIndexPath:path atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];
+        [list layoutIfNeeded];
+    }
+}
+
 // The menu a row would open, as UIKit asks for it.
 static UIMenu *menuOf(UIWindow *window, NSString *title) {
     UICollectionView *list = listIn(window);
@@ -299,16 +343,25 @@ static void checkMenu(UIWindow *window, void (^then)(double, dispatch_block_t)) 
         check(choice(window, @"Sundial", @"Remove").attributes == UIMenuElementAttributesDestructive, @"with Remove in red");
         check([offers(window, @"Glass Orchard") isEqualToString:@"Go to Album, Go to Artist, Share | Remove"] && [offers(window, @"Low Tide") hasPrefix:@"Go to Album"],
               @"the first of a part has no Move to Top");
+        reveal(window, SGQueuePartComing, 3);
+    });
+    then(.4, ^{   // metadata is fetched only when the unnamed row appears
         check([offers(window, @"Kitchen Tape") isEqualToString:@"Move to Top | Remove"], @"a file on the phone has no page and no link");
         check([offers(window, @"Far Away Song") isEqualToString:@"Move to Top | Go to Album, Go to Artist, Share | Remove"], @"a song Spotify gives without a name has all of it once named");
         [choice(window, @"Far Away Song", @"Go to Artist") performWithSender:nil target:nil];
         check([sgr_harnessOpened.absoluteString hasPrefix:@"spotify:artist:"] && sgr_harnessOpened.absoluteString.length == 37, @"and goes to its artist");
+        reveal(window, SGQueuePartQueued, 1);
+    });
+    then(.3, ^{
         [choice(window, @"Sundial", @"Go to Album") performWithSender:nil target:nil];
         check([sgr_harnessOpened.absoluteString isEqualToString:@"spotify:album:of6"], @"Go to Album opens the song's own");
         [choice(window, @"Sundial", @"Go to Artist") performWithSender:nil target:nil];
         check([sgr_harnessOpened.absoluteString isEqualToString:@"spotify:artist:of6"], @"and Go to Artist");
         check([spoken(window, @"Sundial") isEqualToString:@"Move up, Move down, Move to Top, Go to Album, Go to Artist, Share, Remove"], @"VoiceOver has the same");
         sg_player.skipped = nil;
+        reveal(window, SGQueuePartComing, 1);
+    });
+    then(.3, ^{
         SGHarnessHold(window, middle(rowNamed(window, @"Night Ferry")), 1);
     });
     then(1.6, ^{
@@ -367,7 +420,7 @@ static void checkMenu(UIWindow *window, void (^then)(double, dispatch_block_t)) 
         if (getenv("HARNESS_LIGHT")) check(share.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark, @"dark on a phone in light mode");
         SGHarnessTap(share.window, middle(share));
     });
-    then(1.5, ^{
+    then(3.5, ^{
         UIViewController *top = SGTopController();
         check([top isKindOfClass:UIActivityViewController.class], @"Share opens the share sheet");
         check(top.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark, @"a dark one");
@@ -378,8 +431,12 @@ static void checkMenu(UIWindow *window, void (^then)(double, dispatch_block_t)) 
     then(1, ^{
         // By the handle, held as long as a menu takes.
         UICollectionView *list = listIn(window);
-        list.contentOffset = CGPointMake(0, list.contentSize.height - list.bounds.size.height);
+        UICollectionViewDiffableDataSource *data = (id)list.dataSource;
+        NSInteger section = [data.snapshot indexOfSectionIdentifier:@(SGQueuePartComing)];
+        if (section != NSNotFound) [list scrollToItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:section] atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];
         [list layoutIfNeeded];
+    });
+    then(.5, ^{
         UICollectionViewCell *row = rowNamed(window, @"Night Ferry");
         sg_player.skipped = nil;
         CGPoint handle = [row convertPoint:CGPointMake(CGRectGetMaxX(row.bounds) - 24, CGRectGetMidY(row.bounds)) toView:nil];
@@ -409,12 +466,8 @@ void SGRHarnessRunQueue(UIWindow *window) {
     }
     queue.nextTracks = next;
     sg_player.held = queue;
-    __block double at = 2;
     __block CGFloat scrolledTo = 0, rowAt = 0;
-    void (^then)(double, dispatch_block_t) = ^(double wait, dispatch_block_t block) {
-        at += wait;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
-    };
+    HarnessThen then = sequence();
     then(0, ^{
         [SGPlayerState().track setValue:@"uid1" forKey:@"UID"];
         [SGPlayerState() setValue:@{@"context_description": @"Harbor Lights"} forKey:@"contextMetadata"];
@@ -437,9 +490,18 @@ void SGRHarnessRunQueue(UIWindow *window) {
     then(1, ^{
         check([names() hasPrefix:@"A Very Long Name for a Song About the Weather in the North, Glass Orchard, Sundial, Low Tide"], @"in Spotify's queue too");
         check(act(rowNamed(window, @"Low Tide"), @"Move up") == NO, @"the first of the album does not go among the queued ones");
-        // By a finger, all the way to the left.
+        // Test automatic positioning before any manual scroll. Once scrolled,
+        // the list intentionally keeps the same song under the listener's eye.
+        [sg_player playOn];
+    });
+    then(1, ^{
+        check(rowNamed(window, @"Glass Orchard") && !rowNamed(window, @"Paper Boats"), @"the next song plays and what comes is still at the top");
+        reveal(window, SGQueuePartComing, 1);
+    });
+    then(.4, ^{
         UICollectionViewCell *row = rowNamed(window, @"Copper Wire");
-        CGPoint from = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds) + 60, CGRectGetMidY(row.bounds)) toView:window];
+        // Reach the full swipe threshold on both the mini and the Max.
+        CGPoint from = [row convertPoint:CGPointMake(CGRectGetWidth(row.bounds) * .82, CGRectGetMidY(row.bounds)) toView:window];
         // Spotify's player has a pan that is quicker than the row's.
         UIPanGestureRecognizer *pull = [UIPanGestureRecognizer new];
         ((void (*)(id, SEL, CGFloat))objc_msgSend)(pull, NSSelectorFromString(@"_setHysteresis:"), 2);
@@ -450,11 +512,10 @@ void SGRHarnessRunQueue(UIWindow *window) {
         BOOL back = YES;
         for (UIGestureRecognizer *recognizer in window.gestureRecognizers) back = back && recognizer.enabled;
         check(back, @"the player's pull works again once the finger is up");
-        check(![names() containsString:@"Copper Wire"] && sg_player.held.nextTracks.count == 14 && !rowNamed(window, @"Copper Wire"), @"a removed song is gone, the others stay");
-        [sg_player playOn];
+        check(![names() containsString:@"Copper Wire"] && sg_player.held.nextTracks.count == 13 && !rowNamed(window, @"Copper Wire"), @"a removed song is gone, the others stay");
+        reveal(window, SGQueuePartComing, 1);
     });
-    then(1, ^{
-        check(rowNamed(window, @"Glass Orchard") && !rowNamed(window, @"Paper Boats"), @"the next song plays and what comes is still at the top");
+    then(.4, ^{
         UICollectionViewCell *row = rowNamed(window, @"Night Ferry");
         SGHarnessTap(window, [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), CGRectGetMidY(row.bounds)) toView:window]);
     });
@@ -549,11 +610,7 @@ void SGRHarnessRunPodcast(UIWindow *window, UIView *list, UIView *title) {
     queue.nextTracks = @[episode(@"Two Lighthouses", @"Night Watch", @"queue", 4), track(@"Sundial", @"Oskar Lind", @"queue", 6), episode(@"Salt", @"Harbor Talk", @"context", 10),
                          bare(@"spotify:episode:faraway", nil), bare(@"spotify:track:faraway", nil)];
     sg_player.held = queue;
-    __block double at = 2;
-    void (^then)(double, dispatch_block_t) = ^(double wait, dispatch_block_t block) {
-        at += wait;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
-    };
+    HarnessThen then = sequence();
     NSString *(^under)(NSString *) = ^(NSString *name) { return ((UIListContentConfiguration *)rowNamed(window, name).contentConfiguration).secondaryText; };
     CGFloat (^titleAt)(void) = ^{ return CGRectGetMinX([title convertRect:title.bounds toView:nil]); };
     __block CGFloat rest = 0;
@@ -595,7 +652,7 @@ void SGRHarnessRunPodcast(UIWindow *window, UIView *list, UIView *title) {
         check([SGURIString(sg_player.held.nextTracks[2].URI) isEqualToString:@"spotify:episode:queue2"], @"and is");
         [choice(window, @"Rope and Tar", @"Share") performWithSender:nil target:nil];
     });
-    then(1.5, ^{
+    then(3.5, ^{
         UIViewController *top = SGTopController();
         NSArray *items = [top isKindOfClass:UIActivityViewController.class] ? [top valueForKey:@"activityItems"] : nil;
         check([items isEqual:@[[NSURL URLWithString:@"https://open.spotify.com/episode/queue2"]]], @"Share has the episode's link");
@@ -641,6 +698,66 @@ static BOOL autoplayHeading(UIWindow *window) {
     return SGFirstView(listIn(window), ^BOOL(UIView *view) { return [view isKindOfClass:UILabel.class] && [((UILabel *)view).text isEqualToString:@"Autoplay"] && seen(view); }) != nil;
 }
 
+// Resume the same track on a different player without ever closing the list.
+static void checkRelogin(UIWindow *window, void (^then)(double, dispatch_block_t)) {
+    SGRHarnessQueuePlayer *old = sg_player;
+    old.deferReads = YES;
+    SPTPlayerTrack *preview = track(@"First Look", @"Mira Vale", @"queue", 55);
+    SGRHarnessQueuePlayer *fresh = [SGRHarnessQueuePlayer new];
+    fresh.held = [old.held copy];
+    fresh.held.nextTracks = @[preview];
+    fresh.deferReads = YES;
+    __block void (^late)(id);
+    then(1, ^{
+        check(SGRPlayerQueueOpen() && autoplayHeading(window) && autoplaySwitch(window).on, @"Autoplay is visible before Spotify answers");
+        check(seen(label(@"Waiting for Spotify…")) && label(@"Waiting for Spotify…"), @"a missing queue is not shown as empty");
+        sg_player = nil;
+        [SGPlayerState() setValue:@[preview, NSNull.null] forKey:@"future"];
+        SGReportPlayerStateAgain();
+    });
+    then(0.5, ^{
+        check(!old.observer && rowNamed(window, @"First Look") && autoplayHeading(window), @"during login the old player is detached and future is visible");
+        sg_player = fresh;
+        SGReportPlayerStateAgain();
+        late = fresh.reply;
+        if (old.reply) old.reply(old.held);
+        [fresh.observer performSelector:@selector(player:queueDidChange:) withObject:old withObject:old.held];
+    });
+    then(2, ^{
+        UICollectionViewListCell *row = (UICollectionViewListCell *)rowNamed(window, @"First Look");
+        check(fresh.observer && fresh.reads == 2 && !rowNamed(window, @"Low Tide"), @"timed out read retried once and stale answers discarded");
+        check(row && !row.accessories.count && !row.accessibilityCustomActions.count && !label(@"Clear queue") && !menuOf(window, @"First Look"), @"preview has no edits or menu");
+        if (row) SGHarnessTap(window, middle(row));
+        check(!fresh.skipped && !fresh.writes && !old.writes, @"read-only fallback does not send a command");
+        if (late) late(fresh.held);
+    });
+    then(0.6, ^{
+        UICollectionViewListCell *row = (UICollectionViewListCell *)rowNamed(window, @"First Look");
+        check(row && row.accessories.count && [spoken(window, @"First Look") containsString:@"Remove"] && autoplayHeading(window), @"a late valid answer enables the same row without reopening");
+        fresh.held = [fresh.held copy];
+        fresh.held.track = preview;
+        [SGPlayerState().track setValue:preview.UID forKey:@"UID"];
+        [SGPlayerState() setValue:@[] forKey:@"future"];
+        SGReportPlayerStateAgain();
+        fresh.held.nextTracks = @[];
+        [fresh report];
+        if (fresh.reply) fresh.reply(old.held);
+    });
+    then(0.6, ^{
+        check(!rowNamed(window, @"Low Tide") && autoplayHeading(window) && label(@"Autoplay is on. No songs queued yet."), @"a live empty report beats the in-flight read on track change");
+        fresh.held.nextTracks = @[track(@"Here Now", @"The Lanterns", @"context", 77)];
+        [fresh report];
+    });
+    then(0.6, ^{
+        check(rowNamed(window, @"Here Now") && autoplaySwitch(window).on && fresh.writes == 0, @"the live queue repopulates while open without a write");
+        tapIdentifier(window, @"QueueButtonNowPlaying");
+    });
+    then(1, ^{
+        check(!fresh.observer && !old.observer && !find(window, SGRQueueView.class), @"closing releases the replacement player");
+        NSLog(@"[harness] queue checks: %lu of %lu right -- %@", (unsigned long)sg_right, (unsigned long)sg_all, sg_right == sg_all ? @"PASS" : @"FAIL");
+    });
+}
+
 // The switch at the end of the Autoplay heading, over a made-up product state. HARNESS_AUTOPLAY=on, off, empty (off, with nothing to
 // come) or full (off, with its songs still there) leaves that for a picture, in place of the checks.
 void SGRHarnessRunAutoplay(UIWindow *window) {
@@ -655,16 +772,13 @@ void SGRHarnessRunAutoplay(UIWindow *window) {
     queue.nextTracks = [album arrayByAddingObjectsFromArray:like];
     sg_player.held = queue;
     NSString *picture = getenv("HARNESS_AUTOPLAY") ? @(getenv("HARNESS_AUTOPLAY")) : nil;
-    if (picture) {
+    BOOL relogin = [picture isEqualToString:@"relogin"];
+    if (picture && !relogin) {
         if (![picture isEqualToString:@"on"]) sg_account->_values[@"autoplay"] = @"0";
         if ([picture isEqualToString:@"off"]) queue.nextTracks = album;
         if ([picture isEqualToString:@"empty"]) queue.nextTracks = @[];
     }
-    __block double at = 2;
-    void (^then)(double, dispatch_block_t) = ^(double wait, dispatch_block_t block) {
-        at += wait;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
-    };
+    HarnessThen then = sequence();
     __block __weak UISwitch *kept;
     // Beside the switch, where its heading is taller.
     void (^flip)(void) = ^{ UIView *end = autoplaySwitch(window); SGHarnessTap(window, [end convertPoint:CGPointMake(CGRectGetMidX(end.bounds), -6) toView:nil]); };
@@ -673,6 +787,7 @@ void SGRHarnessRunAutoplay(UIWindow *window) {
         [SGPlayerState().track setValue:@"uid1" forKey:@"UID"];
         opened();
     });
+    if (relogin) { checkRelogin(window, then); return; }
     if (picture) return;
     then(1.5, ^{
         UISwitch *end = autoplaySwitch(window);

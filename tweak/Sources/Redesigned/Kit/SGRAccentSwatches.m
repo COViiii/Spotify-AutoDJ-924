@@ -122,11 +122,17 @@ static UIImage *circle(UIColor *fill, BOOL rainbow, BOOL chosen) {
     _heading.layoutMargins = UIEdgeInsetsMake(0, 4, 0, 4);
     _heading.layoutMarginsRelativeArrangement = YES;
 
-    UIStackView *row = [UIStackView new];
-    // shortcut: seven equal columns, 44 pt wide from a 375 pt screen up; wrap them if more colors are added.
-    row.distribution = UIStackViewDistributionFillEqually;
+    // Up to seven in a row, 44 pt wide from a 375 pt screen up; more stand in two rows with the same columns.
+    NSInteger count = (NSInteger)swatches.names.count, columns = count <= 7 ? count : (count + 1) / 2;
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[_heading]];
     _circles = [NSMutableArray array];
-    for (NSInteger i = 0; i <= swatches.custom; i++) {
+    UIStackView *row = nil;
+    for (NSInteger i = 0; i < count; i++) {
+        if (i % columns == 0) {
+            row = [UIStackView new];
+            row.distribution = UIStackViewDistributionFillEqually;
+            [all addArrangedSubview:row];
+        }
         UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
         button.tag = i;
         button.accessibilityLabel = SGL(swatches.names[(NSUInteger)i]);
@@ -135,8 +141,8 @@ static UIImage *circle(UIColor *fill, BOOL rainbow, BOOL chosen) {
         [row addArrangedSubview:button];
         [_circles addObject:button];
     }
+    for (NSInteger i = count; i % columns; i++) [row addArrangedSubview:[UIView new]];
 
-    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[_heading, row]];
     all.axis = UILayoutConstraintAxisVertical;
     all.spacing = 4;
     all.translatesAutoresizingMaskIntoConstraints = NO;
@@ -216,8 +222,8 @@ SGModRow *SGRAccentRow(void) {
     SGRSwatches *swatches = [SGRSwatches new];
     swatches.title = @"Accent color";
     swatches.identifier = @"accent";
-    swatches.presets = @[@(-1), @(SGAppleMusicBlue), @(SGAppleMusicRed), @(SGRDefaultAccent), @0xFF9F0A, @0xBF5AF2];
-    swatches.names = @[@"Spotify", @"Apple Music", @"Apple Music (Classic)", @"Vitrine", @"Orange", @"Purple", @"Custom"];
+    swatches.presets = @[@(-1), @(SGAppleMusicBlue), @(SGAppleMusicRed), @0x37F200, @0xFF9F0A, @0xBF5AF2, @(SGRDefaultAccent)];
+    swatches.names = @[@"Spotify", @"Apple Music", @"Apple Music (Classic)", @"Vitrine", @"Orange", @"Purple", @"White", @"Custom"];
     swatches.stored = ^NSInteger{ return SGInt(SGRKeyAccent, SGRDefaultAccent); };
     swatches.store = ^(NSInteger rgb) {
         SGRestartWillChange(SGRKeyAccent, ^id { return @(SGInt(SGRKeyAccent, SGRDefaultAccent)); });

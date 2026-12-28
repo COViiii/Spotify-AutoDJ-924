@@ -22,3 +22,6 @@ void SGSpotifyAlbumTracks(NSString *albumURI, void (^done)(NSArray<NSString *> *
 void SGSpotifyPlayCounts(NSString *albumURI, void (^done)(NSDictionary<NSString *, NSNumber *> *counts));
 // The podcast's cover at its largest, nil when it could not be fetched. Kept for the launch. `done` runs on the main queue.
 void SGSpotifyShowCover(NSString *showURI, void (^done)(UIImage *cover));
+
+// Spotify's own Autoplay resolver. Both gates and the reply run on main.
+void SGSpotifyAutoplayContext(NSData *body, BOOL (^current)(void), void (^done)(id json, NSInteger status));

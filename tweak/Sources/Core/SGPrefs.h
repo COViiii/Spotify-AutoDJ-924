@@ -18,6 +18,9 @@ void SGSetEnabled(NSString *key, BOOL on);
 // Settings/SGModPage.h write these.
 NSInteger SGInt(NSString *key, NSInteger fallback);
 void SGSetInt(NSString *key, NSInteger value);
+// A private upgrade can request the new default once on an existing install.
+// Normal packages preserve all previous accent selections.
+void SGApplyRequestedAccent(NSString *key);
 
 // What -stringForKey: answers (a string as it is, a number as its stringValue, else nil), kept like the switches.
 // A writer of such a key calls SGPrefsChanged() after its write, as SGSetInt does.
@@ -93,5 +96,7 @@ BOOL SGPrefsKeyIsInstallState(NSString *key);
 #define SGAppleMusicRed 0xFA2D48
 // Spotify's own green, the token either look's accent replaces.
 #define SGSpotifyGreen 0x1ED760
+// Default for both looks. An explicit -1 still selects Spotify green.
+#define SGCoviAccent 0xFFFFFF
 
 #define SGHideLyricsInline @"spotifyglass.hide.lyricsInline"

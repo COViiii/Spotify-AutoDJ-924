@@ -11,6 +11,7 @@
 // Threading: main thread only.
 #import "Core/SGCore.h"
 #import "Settings/SGGlassSwitch.h"
+#import "SGRTokens.h"
 
 static Class sg_equalizerCell;
 
@@ -66,7 +67,10 @@ static BOOL sLastSet;
 @end
 
 static void takeTouches(UISwitch *toggle) {
-    if (toggle.userInteractionEnabled || !toggle.window || !isRowSwitch(toggle)) return;
+    if (!toggle.window || !takesSpotify(toggle)) return;
+    UIColor *color = SGRAccent();
+    if (![toggle.onTintColor isEqual:color]) toggle.onTintColor = color;
+    if (toggle.userInteractionEnabled || !isRowSwitch(toggle)) return;
     BOOL enabled;
     if (!rowOf(toggle, &enabled)) return;
     static SGRSettingsSwitchTarget *target;
@@ -108,7 +112,7 @@ static void takeTouches(UISwitch *toggle) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    if (!SGUseLegacyGlass()) return;
     sg_equalizerCell = NSClassFromString(@"SPTEqualizerSwitchTableViewCell");
+    if (!SGUseLegacyGlass()) return;
     SGGlassSwitchTakesSpotify = takesSpotify;
 }

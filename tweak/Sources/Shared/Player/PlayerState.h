@@ -3,7 +3,7 @@
 //
 // -[_TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation player:stateDidChange:]
 // (objc-methods.txt:60654) is the now playing platform's own player observer, and until that has
-// reported, an observer of the mod's added to the first SPTEsperantoPlayer the app adds one to
+// reported, an observer of the mod's added to the current session’s first SPTEsperantoPlayer the app adds one to
 // (-[SPTEsperantoPlayer addPlayerObserver:], :35729).
 //
 // Threading: the player reports from several threads and everything here is moved onto the main one,
@@ -21,7 +21,7 @@ static inline NSString *SGTrackLogName(SPTPlayerTrack *track) {
 }
 
 @protocol SGPlayerStateObserver <NSObject>
-// Called when the track, the context, paused, playing, loading or shuffle changed, or the DJ began or ended speaking before a song
+// Called when the player, the track, the context, paused, playing, loading or shuffle changed, or the DJ began or ended speaking before a song
 // (PlayerVoice.h), not for position.
 - (void)playerStateDidChange:(SPTPlayerState *)state;
 @optional
@@ -34,7 +34,7 @@ void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer);
 SPTPlayerState *SGPlayerState(void);
 // Reports the last state to the observers again: its position moved with no word from Spotify (TrimSilence.x). Main thread.
 void SGReportPlayerStateAgain(void);
-// The SPTEsperantoPlayer the mod observes, nil until the app has added its first observer.
+// The current session's SPTEsperantoPlayer, nil during sign out and until a player is observed.
 id SGPlayer(void);
 // Spotify's now playing platform (StatefulPlayerImplementation, an SPTStatefulPlayer): what its bar and player page ask
 // for the position. Nil until it has been told a state. Main thread.

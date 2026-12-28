@@ -76,6 +76,16 @@ static void refreshMenuBadge(void);
 @property(atomic,copy) NSArray *pairs;
 @end
 static SGMenuObserver *observer;
+void SGAutoDJMenuEndSession(void) {
+    observer.pairs=nil;
+    @synchronized(observer) {
+        [ahead removeAllObjects];
+        [menuLeases removeAllObjects];
+        armedEcho=nil;
+        armedTempo=nil;
+        menuTransport=nil;
+    }
+}
 @implementation SGMenuObserver
 - (void)playerStateDidChange:(SPTPlayerState *)state { [self playerStateDidReport:state]; }
 - (void)playerStateDidReport:(SPTPlayerState *)state {

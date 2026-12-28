@@ -209,6 +209,14 @@ void SGRestartSpotifyAfter(void (^last)(void)) {
     });
 }
 
+void SGApplyRequestedAccent(NSString *key) {
+    if (![NSBundle.mainBundle.infoDictionary[@"CoviWhiteAccent305"] isEqual:@YES]) return;
+    NSString *marker = @"spotifyglass.covi.appliedWhite305";
+    if (SGHidden(marker)) return;
+    SGSetInt(key, SGCoviAccent);
+    SGSetEnabled(marker, YES);
+}
+
 BOOL SGPrefsKeyIsInstallState(NSString *key) {
     // Prefixes, so a family of keys (the update check's, the tour's) is covered by one line.
     static NSArray<NSString *> *prefixes;
@@ -216,6 +224,7 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
     dispatch_once(&once, ^{
         // The phone's own, whoever is signed in.
         NSArray<NSString *> *phones = @[
+            @"spotifyglass.covi.appliedWhite305",
             // Counters and what they add up.
             @"spotifyglass.adblock.counts", @"spotifyglass.privacy.counts",
             @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
