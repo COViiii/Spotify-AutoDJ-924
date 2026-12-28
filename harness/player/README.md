@@ -232,3 +232,15 @@ narrowed marquee labels have to survive.
 
 What it does not cover: the real element framework's autolayout, Spotify's own scrolled layout, the
 player's open and close transition, and Spotify's real image loading.
+
+## Covi screenshots
+
+Set `SIMCTL_CHILD_HARNESS_COVI=1` for the sample cover and original lyrics. The player preview uses a synthetic song and queue. Streaming and the mix badge stay inactive.
+
+```sh
+export SIMCTL_CHILD_HARNESS_COVI=1 SIMCTL_CHILD_HARNESS_SONG="Last Train" SIMCTL_CHILD_HARNESS_BY="Covi"
+export SIMCTL_CHILD_HARNESS_NAME="Covi Spotify" SIMCTL_CHILD_HARNESS_BACKGROUND=0
+SIMCTL_CHILD_HARNESS_SCENARIO=still xcrun simctl launch --terminate-running-process "$UDID" com.vojta.playerharness
+```
+
+Use `lyrics` for the full-screen lines or `autoplay` with `SIMCTL_CHILD_HARNESS_AUTOPLAY=full` to see the queue.

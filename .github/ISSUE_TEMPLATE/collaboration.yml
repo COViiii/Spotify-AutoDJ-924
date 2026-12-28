@@ -1,4 +1,4 @@
-name: Work on AutoDJ together
+name: Work on Covi Spotify together
 description: Suggest a small project we can try together.
 title: "[Collab] "
 body:
@@ -6,7 +6,7 @@ body:
     id: idea
     attributes:
       label: What would you like to improve?
-      description: A DJ technique, a tricky pair of tracks, an interface idea or a device test are all welcome.
+      description: A DJ technique, a player design, a lyrics improvement or a device test are all welcome.
     validations:
       required: true
   - type: textarea

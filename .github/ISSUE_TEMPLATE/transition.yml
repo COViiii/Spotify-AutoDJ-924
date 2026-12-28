@@ -29,3 +29,11 @@ body:
     attributes:
       label: Device, iOS version, Covi build and audio output
       description: Leave out account details, device IDs and signing information.
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Which plan were you listening on?
+      options:
+        - Free
+        - Premium
+        - Prefer not to say

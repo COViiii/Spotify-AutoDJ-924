@@ -1,0 +1,29 @@
+name: Covi Spotify feedback
+description: Report a bug or suggest a change anywhere in the app.
+title: "[Covi] "
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of Covi?
+      options:
+        - Player, lyrics or queue
+        - Ads or privacy
+        - Sound, karaoke or Stage
+        - Apple Watch, AirPlay or AirPods
+        - Library, navigation or appearance
+        - Podcasts or DJ
+        - Installation and signing
+        - Something else
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What did you try, and what would you change?
+      description: If something broke, include the steps and what happened.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Device, iOS version, Covi build and layout
+      description: Please leave out account names, device IDs and signing information.

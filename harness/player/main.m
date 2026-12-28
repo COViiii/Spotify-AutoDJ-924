@@ -433,6 +433,10 @@ static void headerName(UIView *header, NSString *text) {
 }
 
 static UIImage *artwork(void) {
+    if (getenv("HARNESS_COVI")) {
+        UIImage *sleeve = [UIImage imageNamed:@"Covi.png"];
+        if (sleeve) return sleeve;
+    }
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(354, 354)];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -528,6 +532,13 @@ static void loadLyrics(void) {
         @"Every single verse was a promise kept",
         @"Nobody was there when it started",
         @"Now everybody wanna say they knew",
+    ];
+    if (getenv("HARNESS_COVI")) texts = @[
+        @"Last train out of the city", @"A flicker of green in the glass",
+        @"You wrote your name on the window", @"I watched the streetlights pass",
+        @"Stay for another song", @"We can take the long way home",
+        @"Leave the lights on till the morning", @"Let the night turn into gold",
+        @"Stay for another song", @"We can take the long way home",
     ];
     NSMutableArray<SGKaraokeLine *> *lines = [NSMutableArray array];
     NSInteger at = 0;

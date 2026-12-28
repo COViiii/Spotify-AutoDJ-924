@@ -54,4 +54,7 @@ cat > "$OUT/PlayerHarness.app/Info.plist" <<'PLIST'
 </dict>
 </dict></plist>
 PLIST
+if [ -f "$SRC/../../docs/covi/Covi.png" ]; then
+    cp "$SRC/../../docs/covi/Covi.png" "$OUT/PlayerHarness.app/Covi.png"
+fi
 echo "built $OUT/PlayerHarness.app"

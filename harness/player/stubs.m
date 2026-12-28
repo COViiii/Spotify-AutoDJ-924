@@ -454,3 +454,15 @@ NSString *SGAccount(void) { return @"account"; }
 BOOL SGRSystemTabBarAvailable(void) { return NO; }
 void SGRUIKitTabBarMinimizeChanged(void) {}
 BOOL SGRUIKitTabBarOn(void) { return NO; }
+
+// The preview has a single synthetic local track and no streaming session.
+#import "Shared/AutoMix/StreamingAutoDJ.h"
+#import "Redesigned/Player/SGRMixNowGesture.h"
+NSNotificationName const SGAutoDJPlayerMixPresentationDidChangeNotification = @"harness.mixPresentation";
+void SGAutoDJObserveConnectRoute(id aggregator) {}
+NSString *SGAutoDJPlayerHeldOutgoingURI(void) { return nil; }
+NSInteger SGAutoDJPlayerMixPresentationState(void) { return 0; }
+SPTPlayerTrack *SGAutoDJPlayerPreparedIncomingTrack(void) { return nil; }
+NSString *SGAutoDJRestartOccurrence(void) { return nil; }
+BOOL SGAutoDJRestartIncoming(NSString *occurrence) { return NO; }
+void SGRInstallMixNow(UIScrollView *coverList) {}
