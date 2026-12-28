@@ -235,6 +235,8 @@ static BOOL canPlay(NSString *uri) {
 @property (nonatomic, strong) SGRSearchPlay *play;
 @property (nonatomic, strong) UIImageView *large;     // the sharp picture, inside Spotify's
 @property (nonatomic, weak) UIView *cover, *column;   // Spotify's own
+@property (nonatomic, weak) UILabel *duration;      // 9.2.4 also has a separate time label
+@property (nonatomic) CGFloat durationAlpha;
 @property (nonatomic, weak) UIImageView *picture;     // the one in the cover
 @property (nonatomic, strong) NSHashTable<UIView *> *moved, *glassed;
 // An artist's Follow is the circle their page has (Kit/SGRActionRow.h), which fires Spotify's button: the circle, what
@@ -450,34 +452,121 @@ static NSString *textOf(UIView *view) {
     return nil;
 }
 
+// 9.2.4 can put the duration before the title in traversal order. The
+// title and artist live in their own branch, with different label IDs on
+// some builds. Pick the primary label by type size, then by vertical
+// position. A song can itself be named "3:19", so retain clock titles
+// when they share the artist's column.
+static BOOL isClockLabel(NSString *text) {
+    if (text.length < 4 || text.length > 8) return NO;
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@":"];
+    if (parts.count < 2 || parts.count > 3) return NO;
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        NSString *part = parts[i];
+        if (!part.length || (i && part.length != 2) ||
+            [part rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) return NO;
+    }
+    return YES;
+}
+
+static UIView *textBranch(UIView *view, UIView *cover) {
+    while (view && ![cover isDescendantOfView:view.superview]) view = view.superview;
+    return view;
+}
+
+static NSArray<UILabel *> *trackLabels(SGRSearchTopCard *card, UIView *row, UIView *cover) {
+    // SGShownUnder deliberately checks hidden, not alpha. We still need to
+    // read the original text on the next pass after fading its branch out.
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    __block UILabel *coverTime = nil;
+    SGForEachView(row, ^(UIView *view) {
+        if (![view isKindOfClass:UILabel.class] || view == card.title || view == card.subtitle ||
+            !((UILabel *)view).text.length || !SGShownUnder(view, row)) return;
+        if ([view isDescendantOfView:cover]) {
+            if (isClockLabel(((UILabel *)view).text)) coverTime = (UILabel *)view;
+            return;
+        }
+        for (UIView *parent = view.superview; parent && parent != row; parent = parent.superview) {
+            if ([parent isKindOfClass:UIButton.class] || [parent.accessibilityIdentifier isEqualToString:@"Components.UI.ExplicitIcon"]) return;
+        }
+        [labels addObject:(UILabel *)view];
+    });
+    [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+        if (a.font.pointSize != b.font.pointSize) return a.font.pointSize > b.font.pointSize ? NSOrderedAscending : NSOrderedDescending;
+        CGFloat yA = [a convertRect:a.bounds toView:row].origin.y, yB = [b convertRect:b.bounds toView:row].origin.y;
+        return yA == yB ? NSOrderedSame : yA < yB ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    UILabel *duration = coverTime;
+    UILabel *inlineTime = nil;
+    for (UILabel *label in labels) {
+        if (duration || labels.count < 2) break;
+        if (!isClockLabel(label.text)) continue;
+        UIView *branch = textBranch(label, cover);
+        BOOL standalone = YES;
+        for (UILabel *other in labels) if (other != label && [other isDescendantOfView:branch]) standalone = NO;
+        if (standalone) { duration = label; break; }
+        // Inline time is an extra line beside a complete title and artist.
+        // Preserve the primary clock-shaped title if there are two clocks.
+        if (labels.count > 2) inlineTime = label;
+    }
+    if (!duration) duration = inlineTime;
+    if (card.duration != duration) {
+        card.duration.alpha = card.durationAlpha;
+        card.duration = duration;
+        card.durationAlpha = duration.alpha;
+    }
+    if (duration) {
+        if (duration.alpha != 0) duration.alpha = 0;
+        [labels removeObject:duration];
+    }
+    return labels;
+}
+
 // The row's cover and the column its text is in; NO before the row is laid out, and for one with neither, which the card
 // leaves as it is.
-static BOOL findParts(SGRSearchTopCard *card, UIView *content) {
-    if (card.cover && card.column && [card.cover isDescendantOfView:content] && [card.column isDescendantOfView:content]) return YES;
+static BOOL findParts(SGRSearchTopCard *card, UIView *content, UIView *row, NSArray<UILabel *> **trackText) {
+    BOOL track = [row.accessibilityIdentifier hasPrefix:@"Components.UI.TrackRowSearch"];
+    if (!track && card.duration) {
+        card.duration.alpha = card.durationAlpha;
+        card.duration = nil;
+    }
+    if (!track && card.cover && card.column && [card.cover isDescendantOfView:content] && [card.column isDescendantOfView:content]) return YES;
     UIView *cover = SGFirstView(content, ^BOOL(UIView *v) {
         return v.clipsToBounds && fabs(v.bounds.size.width - kCover) < 0.5 && fabs(v.bounds.size.height - kCover) < 0.5;
     });
-    UIView *column = cover ? SGFirstView(content, ^BOOL(UIView *v) { return textOf(v) != nil; }) : nil;
-    while (column && ![cover isDescendantOfView:column.superview]) column = column.superview;
+    if (!cover) return NO;
+    if (track) *trackText = trackLabels(card, row, cover);
+    UIView *primary = (*trackText).firstObject ?: SGFirstView(content, ^BOOL(UIView *v) { return textOf(v) != nil; });
+    UIView *column = textBranch(primary, cover);
     if (!column) return NO;
-    card.cover = cover;
+    if (card.column != column) card.column.alpha = 1;
     card.column = column;
-    card.coverRadius = cover.layer.cornerRadius;
-    card.coverCurve = cover.layer.cornerCurve;
+    if (card.cover != cover) {
+        card.cover = cover;
+        card.coverRadius = cover.layer.cornerRadius;
+        card.coverCurve = cover.layer.cornerCurve;
+    }
     return YES;
 }
 
 // The column's lines: Spotify's first text is the title, the next the line under it, with its mark for explicit content.
-static void readText(SGRSearchTopCard *card) {
+static void readText(SGRSearchTopCard *card, NSArray<UILabel *> *trackText) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     __block BOOL explicitMark = NO;
     SGForEachView(card.column, ^(UIView *v) {
-        NSString *text = textOf(v);
+        NSString *text = trackText.count ? nil : textOf(v);
         BOOL mark = !text && [v.accessibilityIdentifier isEqualToString:@"Components.UI.ExplicitIcon"];
         if ((!text && !mark) || !SGShownUnder(v, card.column)) return;
         if (mark) explicitMark = YES;
         else [lines addObject:text];
     });
+    if (trackText.count) {
+        for (UILabel *label in trackText) {
+            if (![label isDescendantOfView:card.column]) continue;
+            NSString *line = [label.text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
+            if (line.length) [lines addObject:line];
+        }
+    }
     NSString *title = lines.firstObject, *under = lines.count > 1 ? lines[1] : @"";
     NSArray *read = @[title ?: @"", under, @(explicitMark)];
     if ([read isEqualToArray:card.read]) return;
@@ -700,7 +789,9 @@ static void layoutCard(UICollectionViewCell *cell, SGRSearchTopCard *card) {
     // The row at its own height, as wide as the column, so its margins are the card's.
     CGFloat rowY = card.rowY >= 0 ? card.rowY : round((size.height - card.natural) / 2);
     if (SGRHoldContent(cell, CGRectMake(start, rowY, wide, card.natural))) [content layoutIfNeeded];
-    if (!findParts(card, content)) {
+    UIView *row = resultRow(content);
+    NSArray<UILabel *> *trackText = nil;
+    if (!findParts(card, content, row, &trackText)) {
         // Spotify's stacks size what is in them after the cell's first pass, and lay the cell out no more. The row is
         // not shown until it has been looked at again, or it would flash small in the middle of the card's room; one
         // that still has no cover then is shown as it is.
@@ -712,13 +803,12 @@ static void layoutCard(UICollectionViewCell *cell, SGRSearchTopCard *card) {
     }
     if (content.alpha != 1) content.alpha = 1;
     // Spotify's swipe to the queue drags the row, which under the card is a strip across the cover: off while it is one.
-    UIView *row = resultRow(content);
     for (UIGestureRecognizer *pan in row.gestureRecognizers) {
         if (!pan.enabled || ![pan isKindOfClass:UIPanGestureRecognizer.class]) continue;
         pan.enabled = NO;
         [card.stilled addObject:pan];
     }
-    readText(card);
+    readText(card, trackText);
     readResult(card);
     followCover(card, cell);
     wash(card, cell);
@@ -880,6 +970,7 @@ static void takeOff(UICollectionViewCell *cell) {
     card.cover.layer.cornerRadius = card.coverRadius;
     if (card.coverCurve) card.cover.layer.cornerCurve = card.coverCurve;
     card.column.alpha = 1;
+    card.duration.alpha = card.durationAlpha;
     cell.contentView.alpha = 1;
     SGRReleaseContent(cell);
 }

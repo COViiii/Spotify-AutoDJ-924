@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.7 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.8 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
@@ -20,9 +20,11 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**30.7 preview** · Hold [**Auto mix**](docs/covi/AutoDJ-30.7.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
+**30.8 preview** · The [mini player and tabs](docs/covi/search-308.png) use lighter glass and larger controls. Scroll down to [collapse the bar](docs/covi/collapsed-308.png), then drag back a little to [reopen it mid-list](docs/covi/expanded-308.png). You can still turn on Compact mini player. The top search result now separates the song title and artist from the duration.
 
-Open [More (⋯)](docs/covi/menu-307.png) for **Not this song** on recommendations or to share manually. Taking a screenshot leaves the player open. A tap on the cover no longer opens the full-screen artwork viewer.
+**AutoDJ** · Hold [**Auto mix**](docs/covi/AutoDJ-30.7.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
+
+Open [More (⋯)](docs/covi/menu-308.png) in the player and look for the circled **×** next to **Not this song**. It appears when Spotify or Vitrine DJ offers that action. You can also share a track manually from this menu. Taking a screenshot leaves the player open. A tap on the cover no longer opens the full-screen artwork viewer.
 
 **Player appearance** · White is the default accent. A dark thumb makes an enabled white switch easy to read. The progress bar glows white while songs mix. Artwork stays with the outgoing song until the handoff, even when the incoming video is already in the cache. When a planned mix falls back to an ordinary track change, the cover and clock move on together instead of waiting at 0:00.
 

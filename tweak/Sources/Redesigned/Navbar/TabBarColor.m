@@ -49,14 +49,13 @@ void SGRInkTabBar(UITabBar *bar) {
 
 // Sampling each pane separately can switch the bar between black and gray even at
 // rest. The search field, mini player and tabs keep one shade through every scroll.
-static const CGFloat kBarShade = 0.64;
 
 UIColor *SGRBarTint(void) {
     static UIColor *tint;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if (!SGBelowiOS26() && !SGRLookNow())
-            tint = [SGGlassDimmedTint() colorWithAlphaComponent:kBarShade];
+            tint = [UIColor colorWithRed:0.27 green:0.27 blue:0.30 alpha:0.34];
     });
     return tint;
 }
@@ -76,12 +75,7 @@ void SGRTintBarGlass(UIView *pane) {
 }
 
 UIColor *SGRTabBarGlassTint(__unused UIView *platter) {
-    UIColor *picked = SGRTabBarColor();
-    if (picked || !SGRBarTint()) return picked;
-    static UIColor *dark;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ dark = [UIColor colorWithWhite:0 alpha:kBarShade]; });
-    return dark;
+    return SGRTabBarColor() ?: SGRBarTint();
 }
 
 UIView *SGRTabBarPlatter(UIView *bar) {

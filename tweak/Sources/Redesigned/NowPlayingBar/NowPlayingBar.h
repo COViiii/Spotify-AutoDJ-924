@@ -11,8 +11,7 @@
 // place of the Like button. On an iPhone, and on an iPhone Duo while it is closed; an iPad and an open Duo have room for
 // the larger bar, and so does Reset all settings. `window` is the one the bar is in; nil gives the last answer.
 BOOL SGRBarSlim(UIWindow *window);
-// 48 pt card height with 32 pt artwork; on by default where the bar is slim, but not at the accessibility text sizes,
-// where Spotify's card grows and this one would not.
+// Opt in to the 48 pt card with 32 pt artwork. UIKit's built-in accessory always uses this size.
 #define SGRKeyBarCompact @"spotifyglass.redesign.nowPlayingBar.compact"
 BOOL SGRBarCompactByDefault(UIWindow *window);
 BOOL SGRIsBarCompact(UIWindow *window);

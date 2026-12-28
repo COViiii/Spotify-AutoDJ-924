@@ -1,6 +1,5 @@
 // What minimizes the glass bar and what brings it back (TabBar.x draws it): a page scrolled down by a
-// finger or the fling after it, and scrolled back up or to its top (MinimizeStep.h; the capsule bar of iOS < 26 only at the top,
-// unless SGRKeyNavbarExpandOnScrollUp is on). After the bar changes some
+// finger or the fling after it, and scrolled back up or to its top (MinimizeStep.h). After the bar changes some
 // other way (a tap on its circle, a tab, the player), only a new touch minimizes it again: the fling still
 // running would otherwise undo the tap at once; another tab (TabBar.x);
 // and the full screen player opening or closing, which takes Spotify's pictures of the bars to move with it
@@ -34,8 +33,12 @@ static BOOL inContainer(UIView *view) {
     return NO;
 }
 
+static BOOL expandsOnReturn(void) {
+    return !SGRLegacyTabBarOn() || SGEnabled(SGRKeyNavbarExpandOnScrollUp);
+}
+
 static void scrolled(UIScrollView *scrollView, CGFloat before) {
-    if (SGRLegacySearchTransitionBlocksMinimize()) {
+    if (SGRLegacySearchTransitionBlocksMinimize() && !SGRTabBarMinimized()) {
         if (!SGRLegacyTabBarOn() && SGHidden(SGRKeyNavbarScrollSquish)) {
             sg_answering = YES;
             SGRSetTabBarScrollSquish(0, !SGRReduceMotion());
@@ -46,10 +49,10 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
         return;
     }
     if (!scrollView.isTracking && !scrollView.isDecelerating) {
-        // The capsule bar only comes back at the top of the page, and a scroll to the top that no finger made (a tap
-        // on the status bar, Home tapped again) gets there too. That is a page that was off its top and now is on it:
+        // A status bar tap or a second tap on Home can return to the top without a drag.
+        // Only count a page that moved from below its top to the top itself:
         // any scroll view of the container laid out again at its own top (a shelf, a page of another tab) is not.
-        if (!SGRTabBarMinimized() || !SGRLegacyTabBarOn() || SGRSideways(scrollView.window)) return;
+        if (!SGRTabBarMinimized() || SGRSideways(scrollView.window)) return;
         UIEdgeInsets inset = scrollView.adjustedContentInset;
         CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
         if (before > top + 1 && scrollView.contentOffset.y <= top + 1 && bottom - top >= kSGRMinimizeRange && inContainer(scrollView)) {
@@ -73,12 +76,12 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
         UIEdgeInsets inset = scrollView.adjustedContentInset;
         if (scrollView.contentSize.height + inset.top + inset.bottom - scrollView.bounds.size.height < kSGRMinimizeRange) return;
         sg_page = scrollView;
-        sg_track = (SGRMinimizeTrack){offset, currentMinimized};
+        sg_track = (SGRMinimizeTrack){before, currentMinimized};
     }
-    if (squishSwitch) attachPanWatcher(scrollView);
+    if (squishSwitch || expandsOnReturn()) attachPanWatcher(scrollView);
     // The bar changed some other way (a tab, the player): the scroll counts from here.
     if (sg_track.minimized != currentMinimized) {
-        sg_track = (SGRMinimizeTrack){offset, currentMinimized};
+        sg_track = (SGRMinimizeTrack){before, currentMinimized};
         sg_waitForTouch = YES;
     }
     if (scrollView.isTracking) sg_waitForTouch = NO;
@@ -86,7 +89,7 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
     CGFloat top = -inset.top, bottom = scrollView.contentSize.height + inset.bottom - scrollView.bounds.size.height;
     BOOL sideways = SGRSideways(scrollView.window);
     BOOL allowMinimize = (SGEnabled(SGRKeyNavbarMinimize) || sideways) && !sg_waitForTouch;
-    BOOL expandsOnUp = !SGRLegacyTabBarOn() || SGHidden(SGRKeyNavbarExpandOnScrollUp);
+    BOOL expandsOnUp = expandsOnReturn();
     BOOL squishOn = allowMinimize && squishSwitch;
     CGFloat progress = (squishOn && scrollView.isTracking) ? SGRMinimizeProgress(&sg_track, offset, top, bottom) : 0;
     BOOL minimized = SGRMinimizeStepEx(&sg_track, offset, top, bottom, expandsOnUp);
@@ -138,12 +141,35 @@ void SGRExpandInWideWindow(UIView *stockBar) {
 - (void)panChanged:(UIPanGestureRecognizer *)pan;
 @end
 
-@implementation SGRScrollPanWatcher
+@implementation SGRScrollPanWatcher {
+    SGRMinimizeDrag _turn;
+}
 - (void)panChanged:(UIPanGestureRecognizer *)pan {
     UIGestureRecognizerState state = pan.state;
+    if (state == UIGestureRecognizerStateBegan) _turn = (SGRMinimizeDrag){0};
+    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) {
+        UIScrollView *page = self.scrollView;
+        CGPoint point = [pan translationInView:page.window];
+        // Reset between legs, including a second collapse during the same gesture.
+        if (!SGRTabBarMinimized()) {
+            _turn = (SGRMinimizeDrag){point.x, point.y};
+            return;
+        }
+        if (!SGRReturnDrag(&_turn, point.x, point.y) || !page.window || sg_page != page ||
+            sg_answering || !expandsOnReturn() || SGRSideways(page.window) ||
+            SGRUIKitTabBarOn() || SGRTabBarIsTransitioning()) return;
+        UIEdgeInsets inset = page.adjustedContentInset;
+        CGFloat bottom = page.contentSize.height + inset.bottom - page.bounds.size.height;
+        if (bottom + inset.top < kSGRMinimizeRange || page.contentOffset.y > bottom + 1) return;
+        sg_track = (SGRMinimizeTrack){page.contentOffset.y, false};
+        sg_answering = YES;
+        SGRSetTabBarMinimized(NO, !(SGRLegacyTabBarOn() && SGRLegacyNowPlayingHeld()));
+        sg_answering = NO;
+    }
     if (state == UIGestureRecognizerStateEnded ||
         state == UIGestureRecognizerStateCancelled ||
         state == UIGestureRecognizerStateFailed) {
+        _turn = (SGRMinimizeDrag){0};
         releaseSquishIfIdle(self.scrollView);
     }
 }

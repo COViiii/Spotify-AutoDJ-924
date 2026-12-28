@@ -48,7 +48,7 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
         SGRRefreshNowPlayingBar();
     };
     // The capsule bar (iOS < 26) only: the glass bar always comes back as the page is scrolled up.
-    SGModRow *expandOnUp = SGRLegacyTabBarOn() ? SGOptionRow(@"Expand on scroll up", @"Off: only at the top of the page or on a tap on a tab", SGRKeyNavbarExpandOnScrollUp) : nil;
+    SGModRow *expandOnUp = SGRLegacyTabBarOn() ? SGSwitchRow(@"Expand on scroll up", @"Off: only at the top of the page or on a tap on a tab", SGRKeyNavbarExpandOnScrollUp) : nil;
     expandOnUp.waitsOn = SGRKeyNavbarMinimize;
     SGModRow *scrollSquish = !SGRLegacyTabBarOn() ? SGOptionRow(@"Scroll squish", @"Compresses the bar before minimizing", SGRKeyNavbarScrollSquish) : nil;
     scrollSquish.waitsOn = SGRKeyNavbarMinimize;

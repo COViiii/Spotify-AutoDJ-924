@@ -304,7 +304,7 @@ UIAction *SGRPlayerRefusalAction(void) {
     NSString *uri = [SGURIString(state.track.URI) copy];
     NSString *playback = [state.playbackId isKindOfClass:NSString.class] ? [state.playbackId copy] : nil;
     if (!uri.length) return nil;
-    return [UIAction actionWithTitle:SGL(@"Not this song") image:[UIImage systemImageNamed:@"hand.thumbsdown"]
+    return [UIAction actionWithTitle:SGL(@"Not this song") image:[UIImage systemImageNamed:@"xmark.circle"]
         identifier:@"covi.player.refuse" handler:^(__unused UIAction *action) {
             SPTPlayerState *now = SGPlayerState();
             if (![uri isEqual:SGURIString(now.track.URI)] || (playback.length && ![playback isEqual:now.playbackId])) return;

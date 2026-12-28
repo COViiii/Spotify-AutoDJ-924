@@ -17,7 +17,8 @@ int main(void) {
     assert(SGRMinimizeProgress(&t, -76, -100, 2000) == 0);   // once minimized, squish resets to 0
     assert(step(&t, 600));           // further down
     assert(step(&t, 590));           // a jitter back up is not a scroll up
-    assert(!step(&t, 576));          // 24 back up from the lowest point, mid-list: expanded
+    assert(!step(&t, 588));          // 12 back up from the lowest point, mid-list: expanded
+    assert(!step(&t, 576));
     assert(!step(&t, 560));
     assert(step(&t, 584));           // down again from where it turned
     assert(step(&t, 2000));          // the foot
@@ -36,7 +37,25 @@ int main(void) {
     assert(!SGRMinimizeStep(&s, 80, 0, 100));
     s.minimized = true;              // and one that cannot scroll leaves a minimized bar minimized
     assert(SGRMinimizeStep(&s, 0, 0, 100));
-    // The capsule bar (iOS < 26): minimized stays minimized while scrolling up, and the top brings it back.
+    // A return drag starts reopening immediately even on a rebased list.
+    SGRMinimizeDrag turn = {0};
+    assert(!SGRReturnDrag(&turn, 0, -150));
+    assert(!SGRReturnDrag(&turn, 1, -139));
+    assert(SGRReturnDrag(&turn, 1, -138));
+    assert(!SGRReturnDrag(&turn, 1, -250));
+    assert(SGRReturnDrag(&turn, 2, -230));
+    turn = (SGRMinimizeDrag){0};
+    assert(!SGRReturnDrag(&turn, 70, 20)); // horizontal shelf
+    turn = (SGRMinimizeDrag){0};
+    assert(SGRReturnDrag(&turn, 0, 12));  // new gesture
+    SGRMinimizeTrack footer = {2000, true};
+    assert(step(&footer, 2017));
+    assert(step(&footer, 2000));
+    assert(step(&footer, 1989));
+    assert(!step(&footer, 1988));
+    assert(!step(&footer, 2010)); // bottom bounce after expanding is only 12 pt
+
+    // The legacy capsule still honors an explicit opt-out.
     SGRMinimizeTrack h = {-100, false};
     assert(SGRMinimizeStepEx(&h, -70, -100, 2000, false));   // minimized going down
     assert(SGRMinimizeStepEx(&h, 800, -100, 2000, false));

@@ -175,7 +175,7 @@ void SGRNavbarForgetTap(void);
 // The glass bar minimizes as a page scrolls down (TabBarMinimize.x): it shrinks to two of its tabs, the
 // now playing card coming down between them. On unless switched off; read as each scroll goes.
 #define SGRKeyNavbarMinimize @"spotifyglass.redesign.navbar.minimize"
-// The capsule bar (iOS < 26) comes back as the page is scrolled up when this is on; off until asked for, it
+// The capsule bar (iOS < 26) comes back as the page is scrolled up by default. When switched off it
 // comes back only at the top of the page or on a tap on its tab (TabBarMinimize.x). The glass bar always does.
 #define SGRKeyNavbarExpandOnScrollUp @"spotifyglass.redesign.navbar.minimize.expandOnScrollUp"
 // Compresses the bar proportionally on downward scroll before reaching the minimize threshold (TabBarMinimize.x). Off unless set.

@@ -66,8 +66,8 @@ static BOOL slim(void) {
     return SGRBarSlim(sg_container.viewIfLoaded.window);
 }
 
-BOOL SGRBarCompactByDefault(UIWindow *window) {
-    return SGRBarSlim(window) && !UIContentSizeCategoryIsAccessibilityCategory(UIApplication.sharedApplication.preferredContentSizeCategory);
+BOOL SGRBarCompactByDefault(__unused UIWindow *window) {
+    return NO;
 }
 
 BOOL SGRIsBarCompact(UIWindow *window) {
@@ -94,11 +94,11 @@ BOOL SGRIsBarProgressEnabled(void) {
     return SGEnabled(SGRKeyBarProgress);
 }
 
-static const CGFloat kCardRadius = 24;
+static const CGFloat kCardRadius = 28;
 static const CGFloat kCompactArtSize = 32.0;           // of 40 pt, or 60 pt on an iPad, inside the 48 pt compact card
 static const CGFloat kCompactArtLeading = 14.0;
 static const CGFloat kCompactArtShiftX = 2.0;          // 14 pt leading inset inside the 48 pt capsule
-static const CGFloat kNonCompactSquareArtScale = 0.85; // 40 pt -> 34 pt inside the 56 pt non-compact capsule
+static const CGFloat kNonCompactSquareArtScale = 0.90; // 40 pt -> 36 pt inside the 56 pt non-compact capsule
 static const CGFloat kNonCompactSquareArtShiftX = 3.0; // 14 pt leading inset inside the 56 pt capsule
 static const CGFloat kSquareArtCornerRadius = 6.5;     // visual continuous corner radius for rounded-square artwork
 // How far the progress line of the 48 pt card stands in from each end, past the curve of the capsule.
@@ -1395,8 +1395,8 @@ static UIColor *artistsInk(void) {
     static UIFont *compactTitleFont, *compactArtistsFont;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        compactTitleFont = SGRLookFont([UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold]);
-        compactArtistsFont = SGRLookFont([UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular]);
+        compactTitleFont = SGRLookFont([UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]);
+        compactArtistsFont = SGRLookFont([UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular]);
     });
     [UIView performWithoutAnimation:^{
         CGSize size = self.bounds.size;

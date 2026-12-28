@@ -201,7 +201,7 @@ static BOOL appleIconsOn(void) {
 static const CGFloat kGlyphCanvas = 24, kGlyphScale = 1.12, kMinimizedGlyphScale = 1.22;
 
 // An Apple-style stand-in for one of Spotify's glyphs, at a size of its own: left to UIKit it stood taller than the
-// now playing bar's glyphs above it. 18 pt draws the tallest, the Library's, at about their 21 pt. Drawn into a
+// now playing bar's glyphs above it. Fit even wide symbols into the same canvas. Drawn into a
 // bitmap on the glyph canvas, because a UITabBar sizes a symbol image itself and ignores its point size.
 static UIImage *appleGlyph(NSString *name) {
     if (!name.length) return nil;
@@ -210,10 +210,12 @@ static UIImage *appleGlyph(NSString *name) {
     dispatch_once(&once, ^{ cache = [NSCache new]; });
     UIImage *image = [cache objectForKey:name];
     if (image) return image;
-    UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
     UIImage *symbol = [SGSymbolImageWithConfig(name, size) imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
     if (!symbol) return nil;
     CGSize canvas = CGSizeMake(kGlyphCanvas, kGlyphCanvas), drawn = symbol.size;
+    CGFloat fit = MIN(1, kGlyphCanvas / MAX(1, MAX(drawn.width, drawn.height)));
+    drawn = CGSizeMake(drawn.width * fit, drawn.height * fit);
     image = [[[[UIGraphicsImageRenderer alloc] initWithSize:canvas] imageWithActions:^(UIGraphicsImageRendererContext *context) {
         [symbol drawInRect:CGRectMake((canvas.width - drawn.width) / 2, (canvas.height - drawn.height) / 2, drawn.width, drawn.height)];
     }] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
@@ -272,7 +274,7 @@ static UIImage *drawGlyph(UIView *live, id icon, BOOL active, BOOL minimized) {
     if (size.width < 2 || size.height < 2) size = CGSizeMake(kGlyphCanvas, kGlyphCanvas);
     BOOL compactGlyph = SGRIsNavbarCompact();
     CGFloat scale = 1;
-    if (compactGlyph && size.width >= 20 && size.width <= 26) {
+    if (size.width >= 20 && size.width <= 26 && size.height >= 20 && size.height <= 26) {
         size = CGSizeMake(kGlyphCanvas, kGlyphCanvas);
         scale = minimized ? kMinimizedGlyphScale : kGlyphScale;
     }
@@ -372,7 +374,7 @@ UIImage *SGRAppleTabGlyph(NSString *ident, BOOL active) {
 static const CGFloat kPlatterInset = 21, kApartItemWidth = 62, kPlatterGap = 12, kCompactCircleSize = 48;
 
 // A name too long for its tab (one of the user's own, a split tab's circle) shrinks a little before UIKit cuts
-// it short, to 8 pt from 10.
+// it short.
 void SGRShrinkTabTitles(UIView *bar) {
     SGForEachView(bar, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class] || ((UILabel *)v).adjustsFontSizeToFitWidth) return;
@@ -800,6 +802,12 @@ static BOOL fillBar(SGRSystemTabBar *bar, NSArray<UIView *> *sources, BOOL hideL
         for (UIView *source in sources) {
             NSString *label = titleOf(source, owns[items.count]);
             UITabBarItem *item = [[UITabBarItem alloc] initWithTitle:hideLabels ? nil : label image:nil tag:items.count];
+            if (!hideLabels) {
+                UIFont *font = [UIFont systemFontOfSize:sources.count > 4 ? 11 : 12 weight:UIFontWeightSemibold];
+                NSDictionary *attributes = @{NSFontAttributeName: font};
+                [item setTitleTextAttributes:attributes forState:UIControlStateNormal];
+                [item setTitleTextAttributes:attributes forState:UIControlStateSelected];
+            }
             item.accessibilityLabel = label;
             [items addObject:item];
         }
