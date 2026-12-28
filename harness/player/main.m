@@ -3429,7 +3429,7 @@ static BOOL seeksBetween(SGRKaraokeView *lyrics, UIView *host, CGFloat top, CGFl
     });
 }
 
-// The DJ's X in the title row (PlayerHeader.x), with HARNESS_DJ=1 and the long title of the harness, or a longer one in HARNESS_SONG.
+// Refusal belongs to the current song in More, never the title row.
 - (void)runRefuseChecks {
     __block NSUInteger right = 0, checks = 0;
     void (^check)(NSString *, BOOL, NSString *) = ^(NSString *step, BOOL ok, NSString *detail) {
@@ -3442,48 +3442,33 @@ static BOOL seeksBetween(SGRKaraokeView *lyrics, UIView *host, CGFloat top, CGFl
     CGRect (^onScreen)(UIView *) = ^CGRect(UIView *view) { return [view convertRect:view.bounds toView:nil]; };
     CGFloat (^middle)(UIView *) = ^CGFloat(UIView *view) { return CGRectGetMidX(onScreen(view)); };
     UIView *add = find(@"Components.UI.AddToButton"), *title = find(@"now-playing-title-label");
-    BOOL mirrored = title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    // From the title's end to `to`'s near edge.
-    CGFloat (^gap)(UIView *) = ^CGFloat(UIView *to) {
-        UIView *drawn = firstOfClass(title, @"SGMarqueeLabel");   // Spotify's own label keeps its width with the lyrics open
-        return mirrored ? CGRectGetMinX(onScreen(drawn)) - CGRectGetMaxX(onScreen(to)) : CGRectGetMinX(onScreen(to)) - CGRectGetMaxX(onScreen(drawn));
-    };
-    __block CGFloat wide = 0;
+    __block CGFloat wide;
+    UIButton *trigger = [UIButton new];
     void (^stands)(NSString *) = ^(NSString *step) {
-        UIView *refuse = find(@"vitrine-player-refuse"), *more = find(@"vitrine-player-more");
-        SGRGlyphView *glyph = ((SGRGlyphButton *)refuse).glyph;
-        check(step, !refuse.hidden && fabs(fabs(middle(add) - middle(refuse)) - 48) < 0.6 && fabs(fabs(middle(more) - middle(add)) - 48) < 0.6 && (middle(refuse) < middle(add)) != mirrored && fabs(CGRectGetMidY(onScreen(refuse)) - CGRectGetMidY(onScreen(add))) < 0.6,
-              [NSString stringWithFormat:@"the X at %.1f, add at %.1f, the ⋯ at %.1f", middle(refuse), middle(add), middle(more)]);
-        check(step, gap(glyph) >= 8, [NSString stringWithFormat:@"the title ends %.1f before the X's glyph", gap(glyph)]);
-        CGPoint at = CGPointMake(middle(refuse), CGRectGetMidY(onScreen(refuse)));
-        BOOL takes = [window hitTest:at withEvent:nil] == refuse && [window hitTest:CGPointMake(at.x - 20, at.y - 20) withEvent:nil] == refuse && [window hitTest:CGPointMake(at.x + 20, at.y + 20) withEvent:nil] == refuse;
-        check(step, takes && [window hitTest:CGPointMake(middle(add), at.y) withEvent:nil] != refuse, @"44 pt to touch, and add keeps its own");
+        UIView *more = find(@"vitrine-player-more");
+        check(step, !find(@"vitrine-player-refuse") && add && more && !more.hidden, @"Only Add and More");
+        check(step, fabs(fabs(middle(more)-middle(add))-48)<1, @"48 pt spacing");
+        check(step, [SGRPlayerRefusalAction().title isEqualToString:SGL(@"Not this song")], @"Menu action");
     };
     after(2, ^{
         stands(@"closed");
-        UIView *refuse = find(@"vitrine-player-refuse");
-        check(@"voiceover", [refuse.accessibilityLabel isEqualToString:SGL(@"Not this song")] && (refuse.accessibilityTraits & UIAccessibilityTraitButton), refuse.accessibilityLabel);
-        wide = title.superview.bounds.size.width;
-        SGHarnessTap(window, CGPointMake(middle(refuse), CGRectGetMidY(onScreen(refuse))));
-    });
-    after(3.5, ^{
-        check(@"tap", SGRHarnessDJRefused() == 1, [NSString stringWithFormat:@"refused %lu times", (unsigned long)SGRHarnessDJRefused()]);
+        wide=title.superview.bounds.size.width;
+        UIAction *action=SGRPlayerRefusalAction();
+        if (action) [trigger addAction:action forControlEvents:UIControlEventTouchUpInside];
+        [trigger sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(@"tap", SGRHarnessDJRefused()==1, @"Refused once");
         SGRPlayerToggleLyrics();
     });
-    after(5.5, ^{
-        stands(@"lyrics open");
-        SGRPlayerToggleLyrics();
-    });
-    after(7.5, ^{
-        SGRHarnessDJAsked(YES);
-        [self playTrack:@"spotify:track:asked" image:imageURI(@"b")];
-    });
-    after(8, ^{
-        check(@"asked for", find(@"vitrine-player-refuse").hidden && fabs(title.superview.bounds.size.width - wide - 48) < 0.6, [NSString stringWithFormat:@"no X on a song the listener asked for, and the title has %.0f pt more", title.superview.bounds.size.width - wide]);
+    after(4, ^{ stands(@"lyrics open"); SGRPlayerToggleLyrics(); });
+    after(6, ^{ SGRHarnessDJAsked(YES); [self playTrack:@"spotify:track:asked" image:imageURI(@"b")]; });
+    after(7, ^{
+        check(@"asked", !SGRPlayerRefusalAction() && fabs(title.superview.bounds.size.width-wide)<1, @"No action, stable width");
         SGRHarnessDJAsked(NO);
         [self playTrack:@"spotify:track:chosen" image:imageURI(@"c")];
     });
-    after(8.5, ^{
+    after(8, ^{
+        [trigger sendActionsForControlEvents:UIControlEventTouchUpInside];
+        check(@"stale", SGRHarnessDJRefused()==1, @"Old action ignored");
         stands(@"back");
         NSLog(@"[harness] refuse checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks && checks == 12 ? @"PASS" : @"FAIL");
     });

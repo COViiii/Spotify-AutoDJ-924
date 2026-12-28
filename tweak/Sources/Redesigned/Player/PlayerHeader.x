@@ -16,10 +16,6 @@
 // The ⋯ opens the menu Spotify's opened (PlayerMenu.m), through the same watch, and grows it from the new place. A mode
 // of the player without a title row of the mod's keeps Spotify's ⋯ in the corner, with the same menu.
 //
-// While Vitrine DJ plays a song it chose, an X before the add button refuses it (SGVitrineDJRefuse). It is where the ordinary row has
-// Spotify's own "Don't play this" and looks like that one. The two are never there together: the X is only in the DJ's unit
-// (DJMInformationUnitViewController), which holds a title element and an add button and has no other (9.1.90 and 9.2.10). Its room is a
-// spacing before the add button.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
@@ -27,7 +23,7 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
 
-static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey, kRefuseKey;
+static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey;
 
 static const CGFloat kBarWidth = 60, kBarHeight = 4;
 static const CGFloat kBarMiddle = 9;      // below the header row's top
@@ -39,12 +35,15 @@ static const CGFloat kHeadingFoot = 2 * (kHeadingDrop - kNameDrop);   // with th
 static const CGFloat kMoreTouch = 44, kMoreGlyph = 24;
 static const CGFloat kMoreInset = 21;    // from the row's end to the middle of the ⋯: its dots end where Spotify's add glyph did
 static const CGFloat kMoreRoom = 45;     // up to the add button's touch, which ends 2 pt before the ⋯'s begins; 48 pt between their middles
-static const CGFloat kRefuseRoom = 48;   // before the add button, with the X in its middle: as far from that one as the ⋯ is
-static const CGFloat kRefusePlain = 24, kRefuseThin = 23.5;   // as SGRPlainCheck.x draws Spotify's X, and 18 pt wide as Spotify's own
+
 
 static __weak UIView *sg_header;
 static __weak UIView *sg_info;
-static BOOL sg_infoOfDJ;
+static __weak UIView *sg_feedback;
+static NSString *const kFeedbackID = @"feedback_headunit_right_ban_button_accessibility_identifier";
+@interface SPTPlayerState (SGFeedbackIdentity)
+@property (nonatomic, readonly) id playbackId;
+@end
 static void (*sg_watchMenu)(UIView *);
 
 static BOOL shownIn(UIView *view, UIView *host) {
@@ -263,31 +262,58 @@ static void pressFrom(UIControl *front) {
     [front addTarget:press action:@selector(up:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchDragExit];
 }
 
-// `row` ends in the add button.
-static void placeRefuse(UIStackView *row, UIView *info, BOOL mirrored) {
-    SGRGlyphButton *refuse = objc_getAssociatedObject(info, &kRefuseKey);
-    UIView *add = row.arrangedSubviews.lastObject, *before;
-    for (UIView *view in row.arrangedSubviews) if (view != add && !view.hidden) before = view;
-    BOOL shown = sg_infoOfDJ && before && SGVitrineDJCanRefuse();
-    if (!shown && !refuse) return;
-    if (!refuse) {
-        BOOL plain = SGRPlainCheckOn();
-        refuse = [SGRGlyphButton buttonWithSymbol:@"xmark" pointSize:plain ? kRefusePlain : kRefuseThin title:SGL(@"Not this song")];
-        if (plain) refuse.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:kRefusePlain weight:UIImageSymbolWeightBold];
-        refuse.accessibilityIdentifier = @"vitrine-player-refuse";
-        refuse.onTap = ^{ SGVitrineDJRefuse(); };
-        objc_setAssociatedObject(info, &kRefuseKey, refuse, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// Keep Spotify's action wired to the original control, outside the title layout.
+static void moveFeedback(UIStackView *row, BOOL hasMenu) {
+    UIView *button = SGFirstView(row, ^BOOL(UIView *v) {
+        return [v.accessibilityIdentifier isEqualToString:kFeedbackID];
+    });
+    if (button != sg_feedback) {
+        UIView *old = sg_feedback;
+        sg_feedback = nil;
+        old.hidden = NO;
     }
-    refuse.hidden = !shown;
-    CGFloat room = shown ? kRefuseRoom : UIStackViewSpacingUseDefault;
-    if (before && [row customSpacingAfterView:before] != room) {
-        [row setCustomSpacing:room afterView:before];
-        [row layoutIfNeeded];
+    if (!button || (button.hidden && button != sg_feedback)) return;
+    sg_feedback = hasMenu ? button : nil;
+    if (button.hidden != hasMenu) button.hidden = hasMenu;
+}
+
+// Spotify reconfigures the native feedback button independently of the
+// header on play/resume. Retain its action without restoring its stack slot.
+%group SGRFeedbackHooks
+%hook SGRFeedbackButton
+- (void)setHidden:(BOOL)hidden {
+    UIView *view=(UIView *)self;
+    if (!hidden && [view.accessibilityIdentifier isEqualToString:kFeedbackID] &&
+        [view isDescendantOfView:sg_info]) {
+        UIView *more=objc_getAssociatedObject(sg_info, &kRowMoreKey);
+        if (more && !more.hidden) {
+            sg_feedback=view;
+            hidden=YES;
+        }
     }
-    if (refuse.superview != info) [info addSubview:refuse];
-    CGRect at = [add convertRect:add.bounds toView:info];
-    CGFloat middle = mirrored ? CGRectGetMaxX(at) + kRefuseRoom / 2 : CGRectGetMinX(at) - kRefuseRoom / 2;
-    refuse.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
+    %orig(hidden);
+}
+%end
+%end
+
+UIAction *SGRPlayerRefusalAction(void) {
+    BOOL dj = SGVitrineDJCanRefuse();
+    __weak UIView *source = sg_feedback;
+    if (!dj && !source.window) return nil;
+    SPTPlayerState *state = SGPlayerState();
+    NSString *uri = [SGURIString(state.track.URI) copy];
+    NSString *playback = [state.playbackId isKindOfClass:NSString.class] ? [state.playbackId copy] : nil;
+    if (!uri.length) return nil;
+    return [UIAction actionWithTitle:SGL(@"Not this song") image:[UIImage systemImageNamed:@"hand.thumbsdown"]
+        identifier:@"covi.player.refuse" handler:^(__unused UIAction *action) {
+            SPTPlayerState *now = SGPlayerState();
+            if (![uri isEqual:SGURIString(now.track.URI)] || (playback.length && ![playback isEqual:now.playbackId])) return;
+            if (dj) {
+                if (SGVitrineDJCanRefuse()) SGVitrineDJRefuse();
+            } else if (source.window && source == sg_feedback && [source isDescendantOfView:sg_info]) {
+                SGRActivate(source);
+            }
+        }];
 }
 
 // From the passes of both units, whichever comes last: the ⋯ needs Spotify's from the one and the row from the other.
@@ -307,6 +333,7 @@ static void placeMore(void) {
     }
     fade(spotify, header, YES);
     BOOL shown = shownIn(spotify, header);
+    moveFeedback(row, shown);
     NSDirectionalEdgeInsets margins = NSDirectionalEdgeInsetsMake(0, 0, 0, shown ? kMoreRoom : 0);
     if (!row.layoutMarginsRelativeArrangement || !NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets(row.directionalLayoutMargins, margins)) {
         row.insetsLayoutMarginsFromSafeArea = NO;
@@ -327,7 +354,7 @@ static void placeMore(void) {
     CGRect at = [row convertRect:row.bounds toView:info];
     BOOL mirrored = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     [row layoutIfNeeded];
-    placeRefuse(row, info, mirrored);
+
     CGFloat middle = mirrored ? CGRectGetMinX(at) + kMoreInset : CGRectGetMaxX(at) - kMoreInset;
     more.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
     sg_watchMenu(more);
@@ -336,18 +363,8 @@ static void placeMore(void) {
 
 void SGRPlayerTitleRowLaidOut(UIViewController *unit) {
     sg_info = unit.viewIfLoaded;
-    static Class dj;
-    if (!dj) dj = SGRDJClass(@"DJMInformationUnitViewController");
-    sg_infoOfDJ = dj && [unit isKindOfClass:dj];
     placeMore();
 }
-
-// The next song can be one that the listener asked for or queued, or the DJ's again.
-@interface SGRRefuseWatch : NSObject <SGPlayerStateObserver>
-@end
-@implementation SGRRefuseWatch
-- (void)playerStateDidChange:(SPTPlayerState *)state { if (sg_infoOfDJ) [sg_info setNeedsLayout]; }
-@end
 
 static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
     UIView *header = unit.viewIfLoaded;
@@ -387,12 +404,9 @@ static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    Class feedback=NSClassFromString(@"_TtCCE16Encore_ButtonKitO16EncoreFoundation6Encore6Button8Tertiary");
+    if (feedback) { %init(SGRFeedbackHooks, SGRFeedbackButton = feedback); }
     Class djHeader = SGRDJClass(@"DJMHeaderElementsUnitViewController");
     if (djHeader) { %init(SGRDJHeaderHooks, SGRDJHeaderUnit = djHeader); }
-    if (SGVitrineDJOn()) {
-        static SGRRefuseWatch *watch;
-        watch = [SGRRefuseWatch new];
-        SGAddPlayerStateObserver(watch);
-    }
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit", @"_TtC19NowPlaying_ViewImpl24NowPlayingViewController"]);
 }

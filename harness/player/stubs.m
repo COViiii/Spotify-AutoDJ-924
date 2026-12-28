@@ -47,6 +47,7 @@ NSString *SGURIString(id uri) {
 static NSString *sg_named;   // see SGRHarnessNames
 NSInteger SGKaraokePositionMs(void);
 @implementation SPTPlayerState
+- (id)playbackId { return self.track.URI; }
 // The harness' own clock, which in `next` is still the song before's.
 - (id)copyWithZone:(NSZone *)zone {
     SPTPlayerState *copy = [SPTPlayerState new];

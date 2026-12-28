@@ -1,3 +1,4 @@
+#import "SGRMixPanel.h"
 #import "Shared/Sing/SGSingVocalActivity.h"
 // AutoDJ shares the row between the times with the quality and chorus controls.
 // A long press opens live options bound to this pair of tracks.
@@ -161,37 +162,33 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
     NSString *quality=[prefs stringForKey:@"spotifyglass.autodj.lastQuality"];
     NSDictionary *next=SGAutoDJNextTransition(), *m=next[@"dj"];
     NSString *status=SGAutoDJTransitionStyleStatus();
-    NSMutableString *message=[NSMutableString string];
-    if ([next[@"observationOnly"] boolValue]) {
-        [message appendString:SGAutoDJPlayerMixPresentationState()==2 ? SGL(@"Mixing") : SGL(@"Waiting for a confirmed mix.")];
-    } else if (next) {
+    SGRMixPanel *menu=[SGRMixPanel new];
+    BOOL mixing=SGAutoDJPlayerMixPresentationState()==2;
+    menu.phase=mixing ? SGL(@"Mixing") : SGL(@"Next transition");
+    if ([next[@"observationOnly"] boolValue] || !next) {
+        NSString *summary=next ? (mixing ? SGL(@"Mixing") : SGL(@"Waiting for a confirmed mix.")) : SGL(@"Waiting for a compatible pair.");
+        [menu detail:summary value:nil icon:@"waveform"];
+    } else {
         double duration=[next[@"durationMs"] doubleValue]/1000./([next[@"nativeRateA"] doubleValue] ?: 1.);
         NSString *chosen=next[@"chosen"];
-        if ([chosen isEqual:@"Automatic"]) chosen=SGL(@"Native blend");
-        BOOL mixing=SGAutoDJPlayerMixPresentationState()==2;
-        BOOL pending=mixing && ![next[@"effectRendered"] boolValue] &&
-            (SGDJKind(chosen) || SGDJBusArrangement(chosen));
-        [message appendFormat:@"%@ · %@ · %.1f s",pending ? SGL(@"Mixing · planned") :
-            mixing ? SGL(@"Mixing") : SGL(@"Next transition"),chosen,duration];
+        if (!chosen.length || [chosen isEqual:@"Automatic"]) chosen=SGL(@"Native blend");
+        if (mixing && ![next[@"effectRendered"] boolValue] && (SGDJKind(chosen) || SGDJBusArrangement(chosen)))
+            menu.phase=SGL(@"Mixing · planned");
+        [menu detail:chosen value:[NSString stringWithFormat:@"%g s planned",round(duration*10)/10] icon:@"waveform"];
+        [menu timing:next];
         if ([m[@"bpmA"] doubleValue]>0 && [m[@"bpmB"] doubleValue]>0)
-            [message appendFormat:@"\n%.0f → %.0f BPM",[m[@"bpmA"] doubleValue],[m[@"bpmB"] doubleValue]];
+            [menu detail:@"Tempo" value:[NSString stringWithFormat:@"%.0f → %.0f BPM",[m[@"bpmA"] doubleValue],[m[@"bpmB"] doubleValue]] icon:@"metronome"];
         if ([m[@"hasEnergy"] boolValue]) {
             double energy=[m[@"energy"] doubleValue];
-            [message appendFormat:@"\nEnergy · %@",energy>.14 ? SGL(@"Rising") : energy<-.14 ? SGL(@"Falling") : SGL(@"Steady")];
+            [menu detail:@"Energy" value:energy>.14 ? SGL(@"Rising") : energy<-.14 ? SGL(@"Falling") : SGL(@"Steady") icon:@"bolt"];
         }
-        [message appendFormat:@"\nIncoming · %@ at %.1f s",m[@"section"] ?: SGL(@"Native cue"),[next[@"startBms"] doubleValue]/1000.];
-        if (next[@"stemStatus"]) [message appendFormat:@"\n%@",next[@"stemStatus"]];
-    } else [message appendString:SGL(@"Waiting for a compatible pair.")];
-    if (status.length) [message appendFormat:@"\n%@",status];
-    if (quality.length) [message appendFormat:@"\n\nLast mix · %@",quality];
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"AutoDJ" message:message
-        preferredStyle:UIAlertControllerStyleActionSheet];
-    menu.popoverPresentationController.sourceView=self;
-    menu.popoverPresentationController.sourceRect=self.bounds;
-    if (pair) [menu addAction:[UIAlertAction actionWithTitle:SGL(@"Mix Again") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    }
+    if ([status isEqual:@"Mixing now. Automatic returns on the next song."]) status=@"The next song returns to Automatic.";
+    menu.note=next[@"stemStatus"] ? [NSString stringWithFormat:@"%@ %@",next[@"stemStatus"],status ?: @""] : status;
+    [menu previous:quality];
+    if (pair) [menu option:SGL(@"Mix Again") icon:@"arrow.counterclockwise" run:^{
         if (!SGAutoDJReplay(pair)) SGAutoDJReportStage(@"mixAgain",@"pair-expired");
-    }]];
-    __weak UIAlertController *weakSheet=menu;
+    }];
     NSArray *groups=@[
         @[@"Native blends",@[@"Long Blend",@"Bass Swap",@"Vocal Handoff"]],
         @[@"Drops & rhythm",@[@"Drop Mix",@"Beat Roll",@"Fake Drop",@"Gate Chop",@"Reverse Slice"]],
@@ -213,8 +210,7 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
         else SGAutoDJReportStage(@"styleChange",@"picker expired on track change");
     };
     NSString *styleTitle=[NSString stringWithFormat:@"%@ · %@", SGL(@"Style"), SGL(selection)];
-    if (SGAutoDJPlayerMixPresentationState()!=2) [menu addAction:[UIAlertAction actionWithTitle:styleTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSheet dismissViewControllerAnimated:YES completion:^{
+    if (SGAutoDJPlayerMixPresentationState()!=2) [menu option:styleTitle icon:@"music.note.list" run:^{
             NSMutableArray *titles=[NSMutableArray arrayWithObject:@"Automatic"];
             NSString *groupSelection=@"Automatic";
             for (NSArray *group in groups) {
@@ -235,12 +231,9 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
                 if (owner.presentedViewController) [owner dismissViewControllerAnimated:YES completion:present];
                 else present();
             }];
-        }];
-    }]];
+    }];
     NSString *order=SGDJClubOrderEnabled() ? @"Club" : @"Spotify";
-    [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@",SGL(@"Autoplay order"),order]
-        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSheet dismissViewControllerAnimated:YES completion:^{
+    [menu option:[NSString stringWithFormat:@"%@ · %@",SGL(@"Autoplay order"),order] icon:@"list.number" run:^{
             [self showMixOptions:@[@"Club",@"Spotify"] title:SGL(@"Autoplay order")
                 detail:SGL(@"Club looks for a closer rhythm among upcoming Spotify recommendations. Your current mix, queue additions, albums and playlists keep their order.")
                 selected:order owner:owner apply:^(NSString *value) {
@@ -248,32 +241,25 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
                     if (SGDJClubOrderEnabled()!=enableClub)
                         [NSUserDefaults.standardUserDefaults setBool:!enableClub forKey:SGDJClubOrderOff];
                 }];
-        }];
-    }]];
+    }];
     int intensity=(int)round(100*[(next[@"intensity"] ?: SGDJProfile()[@"intensity"]) doubleValue]);
     NSString *percent=[NSString stringWithFormat:@"%d%%",intensity];
-    [menu addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@",SGL(@"Mix intensity"),percent] style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *a) {
-        [weakSheet dismissViewControllerAnimated:YES completion:^{
+    [menu option:[NSString stringWithFormat:@"%@ · %@",SGL(@"Mix intensity"),percent] icon:@"slider.horizontal.3" run:^{
             [self showMixOptions:@[@"25%",@"50%",@"75%",@"100%"] title:SGL(@"Mix intensity")
                 detail:SGL(@"Controls added effects and vocal layers. Native fades keep their original levels.")
                 selected:percent owner:owner apply:^(NSString *value){SGAutoDJSetDepth(value.floatValue/100.f);}];
-        }];
-    }]];
+    }];
     if (next && SGAutoDJPlayerMixPresentationState()!=2) {
-        [menu addAction:[UIAlertAction actionWithTitle:SGL(@"Regenerate this transition") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        [menu option:SGL(@"Regenerate this transition") icon:@"arrow.triangle.2.circlepath" run:^{
             SGAutoDJRegenerate();
-        }]];
+        }];
         if ([next[@"recipeIdentity"] isKindOfClass:NSString.class] && [next[@"recipeIdentity"] length]) {
             BOOL favorite=SGDJFavorite(next[@"uri"],next[@"nextURI"])!=nil;
-            [menu addAction:[UIAlertAction actionWithTitle:favorite ? SGL(@"Forget favorite") : SGL(@"Save favorite for these songs")
-                style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { SGAutoDJToggleFavorite(next); }]];
+            [menu option:favorite ? SGL(@"Forget favorite") : SGL(@"Save favorite for these songs") icon:@"star" run:^{ SGAutoDJToggleFavorite(next); }];
         }
     }
     NSDictionary *preview=next ?: pair;
-    if (preview) [menu addAction:[UIAlertAction actionWithTitle:SGL(@"Preview with local recordings")
-        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSheet dismissViewControllerAnimated:YES completion:^{
+    if (preview) [menu option:SGL(@"Preview with local recordings") icon:@"headphones" run:^{
             UIAlertController *progress=[UIAlertController alertControllerWithTitle:SGL(@"Preparing preview")
                 message:SGL(@"Using matching local files. Native volume and EQ curves are approximated.") preferredStyle:UIAlertControllerStyleAlert];
             __block BOOL cancelled=NO;
@@ -309,21 +295,16 @@ static void sg_clockClearSeekTarget(double target, NSString *occurrence) {
                     }];
                 });
             }];
-        }];
-    }]];
+    }];
     BOOL disabled=[prefs boolForKey:SGDJLearningOff];
-    [menu addAction:[UIAlertAction actionWithTitle:disabled ? SGL(@"Enable local learning") : SGL(@"Pause local learning")
-        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [menu option:disabled ? SGL(@"Enable local learning") : SGL(@"Pause local learning") icon:@"brain" run:^{
             [prefs setBool:!disabled forKey:SGDJLearningOff];
-        }]];
+        }];
     if ([prefs dictionaryForKey:SGDJTasteKey].count)
-        [menu addAction:[UIAlertAction actionWithTitle:SGL(@"Reset style history") style:UIAlertActionStyleDestructive
-            handler:^(__unused UIAlertAction *action) {
+        [menu option:SGL(@"Reset style history") icon:@"trash" run:^{
                 for (NSString *key in @[SGDJTasteKey,SGDJRecentKey,SGDJLengthKey]) [prefs removeObjectForKey:key];
-            }]];
-    [menu addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    SGPresentDark(menu);
-    [owner presentViewController:menu animated:YES completion:nil];
+            }];
+    [menu showFrom:owner];
 }
 
 - (void)restoreClock {

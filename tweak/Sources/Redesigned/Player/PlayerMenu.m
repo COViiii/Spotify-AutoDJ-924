@@ -707,6 +707,8 @@ static UIMenu *repeatMenu(void) {
 
 static NSArray<UIMenuElement *> *playerItems(UIView *more) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu(more)];
+    UIAction *refuse = SGRPlayerRefusalAction();
+    if (refuse) [items insertObject:refuse atIndex:0];
     UIAction *karaoke = karaokeItem(more);
     if (karaoke) [items addObject:karaoke];
     [items addObject:sleepTimerMenu()];

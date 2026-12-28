@@ -1,11 +1,11 @@
 <p align="center">
-  <a href="docs/covi/auto-mix-306.png"><img src="docs/covi/auto-mix-306.png" width="30%" alt="Usne boje vina by Boban Rajovic with the Auto mix badge below the progress bar"></a>
+  <a href="docs/covi/player-307.png"><img src="docs/covi/player-307.png" width="30%" alt="Da Se Nađemo Na Pola Puta by Neda Ukraden with the Auto mix badge below the progress bar"></a>
   &nbsp; <a href="docs/covi/lyrics-305.png"><img src="docs/covi/lyrics-305.png" width="30%" alt="A highlighted line in the full-screen lyrics for Alkohola Litar"></a>
   &nbsp; <a href="docs/covi/mixing-305.png"><img src="docs/covi/mixing-305.png" width="30%" alt="Smart AutoDJ with the new white accent and dark switch thumb"></a>
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.6 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.7 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
@@ -20,7 +20,11 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**30.6 preview** · White is the default accent. A dark thumb makes an enabled white switch easy to read. The progress bar glows white while songs mix. Artwork stays with the outgoing song until the handoff, even when the incoming video is already in the cache. When a planned mix falls back to an ordinary track change, the cover and clock move on together instead of waiting at 0:00.
+**30.7 preview** · Hold [**Auto mix**](docs/covi/AutoDJ-30.7.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
+
+Open [More (⋯)](docs/covi/menu-307.png) for **Not this song** on recommendations or to share manually. Taking a screenshot leaves the player open. A tap on the cover no longer opens the full-screen artwork viewer.
+
+**Player appearance** · White is the default accent. A dark thumb makes an enabled white switch easy to read. The progress bar glows white while songs mix. Artwork stays with the outgoing song until the handoff, even when the incoming video is already in the cache. When a planned mix falls back to an ordinary track change, the cover and clock move on together instead of waiting at 0:00.
 
 **Autoplay and AutoDJ** · Autoplay supplies the next song. AutoDJ mixes a pair when it can confirm the transition. The queue reconnects after sign-in and can show upcoming tracks while Spotify loads the editable list. With Autoplay on, Covi can ask Spotify for one recommendation if a new music queue stays empty. It checks the queue again before adding anything. A manual clear, repeat, a sleep timer or remote playback can prevent this.
 
@@ -32,7 +36,7 @@ Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/v
 
 [Watch 11 seconds of the player and synced lyrics](docs/covi/Covi-Player-30.5.mp4) · [First song](docs/covi/player-305.png) · [Autoplay recommendation](docs/covi/next-305.png)
 
-These screenshots come from Covi running on a signed-in iPhone simulator. The player is from 30.6. Lyrics and settings are from 30.5. On the Free test account, **Drugovi Budale** finished and Spotify started **Alkohola Litar** by itself. This pair used ordinary Autoplay. The first image shows **Usne boje vina** on a separate playlist. **Auto mix** means a transition was prepared. Only the audio check confirms two songs played together. The videos are silent.
+These screenshots come from Covi running on a signed-in iPhone simulator. The featured player and mix panel are from 30.7. Lyrics and settings are from 30.5. On the Free test account, **Drugovi Budale** finished and Spotify started **Alkohola Litar** by itself. This pair used ordinary Autoplay. The first image shows **Da Se Nađemo Na Pola Puta** on a separate playlist. **Auto mix** means a transition was prepared. Only the audio check confirms two songs played together. The videos are silent.
 
 <p align="center">
   <a href="docs/covi/menu-305.png"><img src="docs/covi/menu-305.png" width="30%" alt="Covi Spotify settings with Smart AutoDJ, karaoke and Stage"></a>
@@ -154,7 +158,7 @@ Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-Au
 
 The package targets iOS 16.1 or later. Live Activities need iOS 17. The glass redesign is built for iOS 26 and later. Some new controls use English in other languages.
 
-**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.6. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
+**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.7. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
 
 ## What would you change?
 

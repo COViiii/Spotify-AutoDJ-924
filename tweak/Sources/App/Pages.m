@@ -251,8 +251,6 @@ UIViewController *SGPlayerSettingsPage(void) {
     ]);
     // Switch to video is the same chip of Spotify's player under either look.
     SGModRow *video = SGNeedsRestart(SGShownRow(@"Switch to video", @"The chip over the title of a song with a music video", SGKeyHideVideoSwitch));
-    // Spotify's own, under either look: a tap on the cover opens it full screen, where it turns a little with the phone.
-    SGModRow *tilt = SGAppliesAtOnce(SGFormerly(SGShownRow(@"Tap the cover for full screen", @"Not while Double tap the player is on", SGKeyHideFullScreenCover), @"Full screen cover"));
     SGModRow *files = SGNeedsRestart(SGOptionRow(@"Lossless files", @"Your own FLACs in place of Spotify's stream", SGKeyLossless));
     files.info = @"A file plays when its title and length match the song "
        @"and its sound matches what Spotify plays, from about 4 s after the song starts or you seek. Spotify still "
@@ -264,14 +262,13 @@ UIViewController *SGPlayerSettingsPage(void) {
     // rows and the controls among these. The mini player's settings are on Tab bar & mini player.
     if (!native) return SGRPlayerSettingsPage(@[speed, sleepTimerSection()],
         SGSection(@"On the player", @[SGNeedsRestart(SGHiddenAtFirstRow(@"Shuffle", nil, SGRKeyPlayerHideShuffle)),
-                                      SGNeedsRestart(SGHiddenAtFirstRow(@"Repeat", nil, SGRKeyPlayerHideRepeat)), video, tilt]),
+                                      SGNeedsRestart(SGHiddenAtFirstRow(@"Repeat", nil, SGRKeyPlayerHideRepeat)), video]),
         @[taps, pip, lossless]);
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:speed, sleepTimerSection(), taps, SGSection(nil, @[
         SGWithTile(SGIndexedPageRow(@"Queue & devices", ^UIViewController *{ return SGQueueSettingsPage(); }), @"text.line.first.and.arrowtriangle.forward", UIColor.systemIndigoColor),
     ]), nil];
-    // The native look's own parts, Shuffle and Repeat among them, have their own keys and come before the shared two.
-    [sections addObjectsFromArray:SGNativePlayerScreenSections(@[SGWithPartSymbol(video, @"play.rectangle"),
-                                                                    SGWithPartSymbol(tilt, @"arrow.up.left.and.arrow.down.right")])];
+    // The native look's own parts, Shuffle and Repeat among them, have their own keys and come before the shared video switch.
+    [sections addObjectsFromArray:SGNativePlayerScreenSections(@[SGWithPartSymbol(video, @"play.rectangle")])];
     [sections addObjectsFromArray:@[pip, lossless]];
     return [[SGModPage alloc] initWithTitle:@"Player" intro:SGRestartNote sections:sections footer:nil];
 }

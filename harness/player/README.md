@@ -206,10 +206,7 @@ come late, out of order, or not at all.
   level with the ordinary name and in the middle with its mark, the mark before the name in a right to left launch, the reason for
   VoiceOver, where a finger reaches it and that a tap at its lower edge opens the menu. The log ends with
   `dj checks: n of 9 right -- PASS` or `FAIL`, 8 in the native look (`-spotifyglass.redesign 0` after the bundle's name).
-- `refuse`, with `HARNESS_DJ=1`, is the DJ's X in the title row (`PlayerHeader.x`). It checks its place between the title and the add
-  button, that the title ends before it, its 44 pt of touch and a tap, closed and with the lyrics open, and that it goes and the title
-  gets its room back on a song the listener asked for. Launch it with `-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`
-  for right to left. `HARNESS_PLAIN=1` is Save button's No circle, `HARNESS_STAR=1` its Star, and `HARNESS_ASKED=1` a song that was asked for, in every scenario.
+- `refuse`, with `HARNESS_DJ=1`, checks the More action, stable title width, lyrics and stale taps after the song changes.
   The log ends with `refuse checks: n of 12 right -- PASS` or `FAIL`.
 - `device` is Device name (`PlayerDeviceName.m`), the name under the footer's device button. The audio session reports made-up
   Bluetooth headphones: nothing while the switch is off, the name in its place with the row's glyphs unmoved, its touches and a tap, one too

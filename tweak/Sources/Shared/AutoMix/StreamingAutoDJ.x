@@ -106,6 +106,7 @@ static SGAutoDJStreamingRuntime *sg_streaming;
 static _Atomic(int) sg_playerMixPresentationState;
 NSNotificationName const SGAutoDJPlayerMixPresentationDidChangeNotification = @"SGAutoDJPlayerMixPresentationDidChange";
 static NSDictionary *sg_presentedPair;
+static NSString *sg_panelOutgoingTitle, *sg_panelIncomingTitle;
 static NSDictionary *sg_boundEnvelope;
 static double sg_lastExactFutureAt;
 static NSDictionary *sg_pauseResumeRetainedPair;
@@ -1880,6 +1881,7 @@ static void clearMixPresentationHold(void) {
     sg_outgoingMixBadgeObservedAt=0;
     sg_incomingPositionAtPromotion=-1;
     sg_presentedPair=nil;
+    sg_panelOutgoingTitle=sg_panelIncomingTitle=nil;
     sg_boundEnvelope=nil;
     sg_lastExactFutureAt=0;
     sg_promotedPlaybackID=nil;
@@ -2339,6 +2341,14 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
             sg_presentedPair=candidate;
         }
     }
+    // Keep the two names with this exact occurrence. During an overlap the
+    // live queue may already show B and C while the panel describes A and B.
+    if (sg_presentedPair && !sg_promotedAt && mixPresentationOutgoingOccurrenceMatches(state)
+        && mixPresentationFutureMatchesPair(state)) {
+        SPTPlayerTrack *following=presentationNextTrack(state);
+        if (text(state.track.trackTitle).length) sg_panelOutgoingTitle=[state.track.trackTitle copy];
+        if (text(following.trackTitle).length) sg_panelIncomingTitle=[following.trackTitle copy];
+    }
     if (ready && sg_presentedPair) {
         // A menu pick may precede the first ready receipt. Pin it to this
         // outgoing occurrence before the chooser advances to the next one.
@@ -2769,6 +2779,8 @@ NSDictionary *SGAutoDJNextTransition(void) {
     p[@"chosen"]=heard ? heardMixStyle() : planned;
     p[@"effectRendered"]=@(heard);
     p[@"intensity"]=profile[@"intensity"] ?: @1;
+    if (sg_panelOutgoingTitle.length) p[@"trackTitle"]=sg_panelOutgoingTitle;
+    if (sg_panelIncomingTitle.length) p[@"nextTitle"]=sg_panelIncomingTitle;
     if (sg_stemMessage) p[@"stemStatus"]=sg_stemMessage;
     return p;
 }
