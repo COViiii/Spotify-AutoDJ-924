@@ -16,8 +16,8 @@ int main(void) {
     assert(step(&t, -76));           // 24 down from the top: minimized
     assert(SGRMinimizeProgress(&t, -76, -100, 2000) == 0);   // once minimized, squish resets to 0
     assert(step(&t, 600));           // further down
-    assert(step(&t, 590));           // a jitter back up is not a scroll up
-    assert(!step(&t, 588));          // 12 back up from the lowest point, mid-list: expanded
+    assert(step(&t, 591));           // a jitter back up is not a scroll up
+    assert(!step(&t, 590));          // 10 back up from the lowest point, mid-list: expanded
     assert(!step(&t, 576));
     assert(!step(&t, 560));
     assert(step(&t, 584));           // down again from where it turned
@@ -38,22 +38,27 @@ int main(void) {
     s.minimized = true;              // and one that cannot scroll leaves a minimized bar minimized
     assert(SGRMinimizeStep(&s, 0, 0, 100));
     // A return drag starts reopening immediately even on a rebased list.
-    SGRMinimizeDrag turn = {0};
-    assert(!SGRReturnDrag(&turn, 0, -150));
-    assert(!SGRReturnDrag(&turn, 1, -139));
-    assert(SGRReturnDrag(&turn, 1, -138));
-    assert(!SGRReturnDrag(&turn, 1, -250));
-    assert(SGRReturnDrag(&turn, 2, -230));
+    SGRMinimizeDrag turn = {190, 620, SGRUndecided};
+    assert(SGRDragStep(&turn, 190, 615) == SGRUndecided);
+    assert(SGRDragStep(&turn, 192, 405) == SGRForward);
+    assert(SGRDragStep(&turn, 192, 414) == SGRForward);
+    assert(SGRDragStep(&turn, 192, 415) == SGRReturning);
+    assert(SGRDragStep(&turn, 190, 540) == SGRReturning);
+    assert(SGRDragStep(&turn, 190, 531) == SGRReturning);
+    assert(SGRDragStep(&turn, 190, 530) == SGRForward);
+    assert(SGRDragStep(&turn, 190, 542) == SGRReturning);
     turn = (SGRMinimizeDrag){0};
-    assert(!SGRReturnDrag(&turn, 70, 20)); // horizontal shelf
+    assert(SGRDragStep(&turn, 70, 20) == SGRHorizontal);
+    assert(SGRDragStep(&turn, 90, 120) == SGRHorizontal);
     turn = (SGRMinimizeDrag){0};
-    assert(SGRReturnDrag(&turn, 0, 12));  // new gesture
+    assert(SGRDragStep(&turn, 1, 9) == SGRUndecided);
+    assert(SGRDragStep(&turn, 2, 10) == SGRReturning);
     SGRMinimizeTrack footer = {2000, true};
     assert(step(&footer, 2017));
     assert(step(&footer, 2000));
-    assert(step(&footer, 1989));
-    assert(!step(&footer, 1988));
-    assert(!step(&footer, 2010)); // bottom bounce after expanding is only 12 pt
+    assert(step(&footer, 1991));
+    assert(!step(&footer, 1990));
+    assert(!step(&footer, 2010)); // bottom bounce after expanding is only 10 pt
 
     // The legacy capsule still honors an explicit opt-out.
     SGRMinimizeTrack h = {-100, false};

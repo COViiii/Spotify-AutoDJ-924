@@ -11,6 +11,7 @@
 //
 // Only a page's own scroll views count: those inside Spotify's tab bar container. The player and the now
 // playing bar are outside it, and a shelf scrolling sideways has nothing to scroll down.
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRSideways.h"
 #import "Redesigned/Kit/SGRTokens.h"
@@ -20,7 +21,9 @@
 
 static Class sg_containerClass;
 static __weak UIScrollView *sg_page;
-static __weak UIScrollView *sg_other;
+// Protect a return through touch-up and the following deceleration. A
+// reloaded row or the old fling can move the offset forward in that interval.
+static __weak UIScrollView *sg_returnPage;
 static SGRMinimizeTrack sg_track;
 static BOOL sg_waitForTouch;
 // Set while answering a scroll so re-entrant -setContentOffset: callbacks from safe-area/transform updates
@@ -62,27 +65,28 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
         }
         return;
     }
-    if (scrollView == sg_other) return;
+
     CGFloat offset = scrollView.contentOffset.y;
     BOOL squishAllowed = !SGRLegacyTabBarOn() && SGEnabled(SGRKeyNavbarMinimize) && SGHidden(SGRKeyNavbarScrollSquish);
     BOOL squishSwitch = squishAllowed && !SGRReduceMotion();
-    BOOL currentMinimized = squishSwitch ? SGRTabBarMinimizedTarget() : SGRTabBarMinimized();
+    BOOL currentMinimized = SGRTabBarMinimizedTarget();
     if (scrollView != sg_page) {
-        if (!inContainer(scrollView)) {
-            sg_other = scrollView;
-            return;
-        }
+        if (!inContainer(scrollView)) return;
         // A shelf or a short list has no way to go, and would take the count over from the page it is on.
         UIEdgeInsets inset = scrollView.adjustedContentInset;
         if (scrollView.contentSize.height + inset.top + inset.bottom - scrollView.bounds.size.height < kSGRMinimizeRange) return;
         sg_page = scrollView;
         sg_track = (SGRMinimizeTrack){before, currentMinimized};
     }
-    if (squishSwitch || expandsOnReturn()) attachPanWatcher(scrollView);
+    if (squishSwitch) attachPanWatcher(scrollView);
     // The bar changed some other way (a tab, the player): the scroll counts from here.
     if (sg_track.minimized != currentMinimized) {
         sg_track = (SGRMinimizeTrack){before, currentMinimized};
         sg_waitForTouch = YES;
+    }
+    if (scrollView == sg_returnPage && !currentMinimized && !SGRSideways(scrollView.window)) {
+        sg_track = (SGRMinimizeTrack){offset, false};
+        return;
     }
     if (scrollView.isTracking) sg_waitForTouch = NO;
     UIEdgeInsets inset = scrollView.adjustedContentInset;
@@ -141,35 +145,12 @@ void SGRExpandInWideWindow(UIView *stockBar) {
 - (void)panChanged:(UIPanGestureRecognizer *)pan;
 @end
 
-@implementation SGRScrollPanWatcher {
-    SGRMinimizeDrag _turn;
-}
+@implementation SGRScrollPanWatcher
 - (void)panChanged:(UIPanGestureRecognizer *)pan {
     UIGestureRecognizerState state = pan.state;
-    if (state == UIGestureRecognizerStateBegan) _turn = (SGRMinimizeDrag){0};
-    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) {
-        UIScrollView *page = self.scrollView;
-        CGPoint point = [pan translationInView:page.window];
-        // Reset between legs, including a second collapse during the same gesture.
-        if (!SGRTabBarMinimized()) {
-            _turn = (SGRMinimizeDrag){point.x, point.y};
-            return;
-        }
-        if (!SGRReturnDrag(&_turn, point.x, point.y) || !page.window || sg_page != page ||
-            sg_answering || !expandsOnReturn() || SGRSideways(page.window) ||
-            SGRUIKitTabBarOn() || SGRTabBarIsTransitioning()) return;
-        UIEdgeInsets inset = page.adjustedContentInset;
-        CGFloat bottom = page.contentSize.height + inset.bottom - page.bounds.size.height;
-        if (bottom + inset.top < kSGRMinimizeRange || page.contentOffset.y > bottom + 1) return;
-        sg_track = (SGRMinimizeTrack){page.contentOffset.y, false};
-        sg_answering = YES;
-        SGRSetTabBarMinimized(NO, !(SGRLegacyTabBarOn() && SGRLegacyNowPlayingHeld()));
-        sg_answering = NO;
-    }
     if (state == UIGestureRecognizerStateEnded ||
         state == UIGestureRecognizerStateCancelled ||
         state == UIGestureRecognizerStateFailed) {
-        _turn = (SGRMinimizeDrag){0};
         releaseSquishIfIdle(self.scrollView);
     }
 }
@@ -184,6 +165,106 @@ static void attachPanWatcher(UIScrollView *scrollView) {
     [pan addTarget:watcher action:@selector(panChanged:)];
     objc_setAssociatedObject(pan, &kPanWatcherKey, watcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+
+// One passive observer per tab container. It never recognizes, delays
+// touches, or competes with the page's gestures. Starting at touch-down
+// covers flings interrupted at the bottom, nested lists and panes that
+// rebase their pan translation while Spotify updates the content.
+@interface SGRPageDragObserver : UIGestureRecognizer
+@end
+
+@implementation SGRPageDragObserver {
+    __weak UIScrollView *_page;
+    SGRMinimizeDrag _drag;
+}
+
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+
+- (void)reset {
+    if (sg_returnPage && sg_returnPage == _page) {
+        // Ignore residual inertia, but let the next scroll take ownership
+        // even if it comes from a trackpad or another input device.
+        sg_waitForTouch = YES;
+        sg_returnPage = nil;
+    }
+    _page = nil;
+    [super reset];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_page || touches.count != 1 || SGRUIKitTabBarOn() || !expandsOnReturn() ||
+        (!SGEnabled(SGRKeyNavbarMinimize) && !SGRTabBarMinimizedTarget()) || SGRSideways(self.view.window)) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    UITouch *touch = touches.anyObject;
+    for (UIView *v = touch.view; v && v != self.view; v = v.superview) {
+        if (![v isKindOfClass:UIScrollView.class]) continue;
+        UIScrollView *list = (UIScrollView *)v;
+        if (!list.scrollEnabled || !list.panGestureRecognizer.enabled) continue;
+        UIEdgeInsets insets = list.adjustedContentInset;
+        CGFloat range = list.contentSize.height + insets.top + insets.bottom - list.bounds.size.height;
+        if (range <= 1 && !list.alwaysBounceVertical) continue;
+        _page = list;
+        if (range >= kSGRMinimizeRange) break;
+    }
+    if (!_page) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    sg_returnPage = nil;
+    CGPoint start = [touch locationInView:nil];
+    _drag = (SGRMinimizeDrag){start.x, start.y, SGRUndecided};
+}
+
+- (void)observeTouch:(UITouch *)touch {
+    UIScrollView *page = _page;
+    if (!page.window || !touch) return;
+    CGPoint point = [touch locationInView:nil];
+    SGRDragDirection prior = _drag.direction;
+    SGRDragDirection direction = SGRDragStep(&_drag, point.x, point.y);
+    if (direction == SGRHorizontal) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    if (direction == SGRForward && prior != SGRForward) sg_returnPage = nil;
+    if (direction != SGRReturning || sg_answering || SGRSideways(page.window)) return;
+    if (sg_returnPage == page && !SGRTabBarMinimizedTarget()) return;
+    sg_returnPage = page;
+    sg_page = page;
+    sg_track = (SGRMinimizeTrack){page.contentOffset.y, false};
+    // Cancel even a deferred collapse. The old motion must not be able
+    // to put the mini player back into its circle after the reversal.
+    sg_answering = YES;
+    if (SGRTabBarMinimizedTarget() || SGRTabBarMinimized())
+        SGRSetTabBarMinimized(NO, !(SGRLegacyTabBarOn() && SGRLegacyNowPlayingHeld()));
+    else if (SGHidden(SGRKeyNavbarScrollSquish)) SGRSetTabBarScrollSquish(0, !SGRReduceMotion());
+    sg_answering = NO;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self observeTouch:touches.anyObject];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self observeTouch:touches.anyObject];
+    if (self.state == UIGestureRecognizerStatePossible) self.state = UIGestureRecognizerStateFailed;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.state = UIGestureRecognizerStateFailed;
+}
+@end
+
+%hook _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
+- (void)viewDidLoad {
+    %orig;
+    SGRPageDragObserver *observer = [[SGRPageDragObserver alloc] initWithTarget:nil action:nil];
+    observer.cancelsTouchesInView = NO;
+    observer.delaysTouchesBegan = NO;
+    observer.delaysTouchesEnded = NO;
+    [((UIViewController *)self).view addGestureRecognizer:observer];
+}
+%end
 
 %hook UIScrollView
 - (void)setContentOffset:(CGPoint)offset {

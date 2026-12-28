@@ -112,3 +112,26 @@ void SGHarnessDrag(UIWindow *window, CGPoint from, CGPoint to, NSTimeInterval se
         });
     }
 }
+
+// One continuous drag through each of the requested vertical positions.
+// Keep the finger on the glass between legs so direction changes cannot
+// accidentally pass by resetting the recognizer.
+void SGHarnessContinuousDrag(UIWindow *window, NSArray<NSNumber *> *heights, NSTimeInterval leg, void (^atTurn)(NSUInteger)) {
+    UITouch *touch = touchDown(window, CGPointMake(190, heights.firstObject.doubleValue));
+    NSUInteger steps = MAX(2, (NSUInteger)(leg * 60));
+    for (NSUInteger i = 1; i < heights.count; i++) {
+        CGFloat from = heights[i - 1].doubleValue, to = heights[i].doubleValue;
+        for (NSUInteger j = 1; j <= steps; j++) {
+            CGFloat y = from + (to - from) * j / steps;
+            NSTimeInterval delay = (i - 1 + (double)j / steps) * leg;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                touchTo(touch, CGPointMake(190, y), UITouchPhaseMoved);
+                if (j == steps) atTurn(i);
+            });
+        }
+    }
+    NSTimeInterval up = (heights.count - 1) * leg + 0.05;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(up * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        touchTo(touch, CGPointMake(190, heights.lastObject.doubleValue), UITouchPhaseEnded);
+    });
+}

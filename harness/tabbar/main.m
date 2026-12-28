@@ -439,6 +439,7 @@ extern void SGRSetTabBarMinimized(BOOL minimized, BOOL animated);
 extern BOOL SGRTabBarMinimized(void);
 // touch.m: a finger's touches, through UIKit's own recognizers.
 extern void SGHarnessTap(UIWindow *window, CGPoint point);
+extern void SGHarnessContinuousDrag(UIWindow *, NSArray<NSNumber *> *, NSTimeInterval, void (^)(NSUInteger));
 extern void SGHarnessDrag(UIWindow *window, CGPoint from, CGPoint to, NSTimeInterval seconds);
 
 static UIView *platterIn(UIView *root) {
@@ -898,6 +899,25 @@ static void after(double seconds, dispatch_block_t block) {
         after(3.6, ^{ reportSelection(chrome, @"after the tap"); });
         // It stays expanded until the list is scrolled down again.
         after(5.0, ^{ report(chrome, @"a while after the tap"); });
+    }
+    if ([mode isEqualToString:@"reverse"]) {
+        UITableView *list = (UITableView *)chrome.tabs.childViewControllers.firstObject.view;
+        after(0.75, ^{
+            list.contentOffset = CGPointMake(0, 230);
+            SGHarnessContinuousDrag(chrome.view.window, @[@550, @395, @411, @320, @336], 0.21, ^(NSUInteger turn) {
+                BOOL wantMinimized = (turn % 2 == 1);
+                BOOL actual = SGRTabBarMinimizedTarget();
+                BOOL ok = actual == wantMinimized && list.contentOffset.y > 100;
+                NSLog(@"[harness] reversal %lu: %.0f pt %@ %@", (unsigned long)turn, list.contentOffset.y,
+                      actual ? @"minimized" : @"expanded", ok ? @"PASS" : @"FAILED");
+            });
+        });
+        after(2.35, ^{ check(chrome, @"after continuous reversal"); });
+        after(3.0, ^{
+            SGRSetTabBarMinimized(YES, NO);
+            SGHarnessDrag(chrome.view.window, CGPointMake(180, 330), CGPointMake(180, 346), 0.20);
+        });
+        after(4.10, ^{ check(chrome, @"short return at foot"); });
     }
     // `turns`: real flings on the list, from its top: one down that minimizes the bar, one back up that turns it
     // half way, then down again half way through that, and a finger stopping the list as the bar minimizes.

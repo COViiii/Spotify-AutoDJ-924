@@ -11,21 +11,31 @@
 #include <stdbool.h>
 
 static const CGFloat kSGRMinimizeTravel = 24;
-static const CGFloat kSGRExpandTravel = 12;
+static const CGFloat kSGRExpandTravel = 10;
 static const CGFloat kSGRMinimizeRange = 120;
 
-// A list can rebase its offset as rows load or its insets change. Follow the
-// finger independently so a short return drag can still restore the bar.
-// Translation increases downward. A sideways shelf and inertial bounce do
-// not count as a return drag.
+// Window coordinates from touch-down, including travel before UIKit begins
+// panning. Once an axis wins, a carousel cannot turn into a vertical drag.
+// Follow each turn of the same finger, independent of the list's momentum.
+typedef enum { SGRUndecided, SGRHorizontal, SGRForward, SGRReturning } SGRDragDirection;
 typedef struct {
     CGFloat x, y;
+    SGRDragDirection direction;
 } SGRMinimizeDrag;
 
-static inline bool SGRReturnDrag(SGRMinimizeDrag *turn, CGFloat x, CGFloat y) {
-    if (y <= turn->y) *turn = (SGRMinimizeDrag){x, y};
-    CGFloat dy = y - turn->y;
-    return dy >= kSGRExpandTravel && dy > fabs(x - turn->x);
+static inline SGRDragDirection SGRDragStep(SGRMinimizeDrag *drag, CGFloat x, CGFloat y) {
+    CGFloat dy = y - drag->y;
+    if (drag->direction == SGRUndecided) {
+        CGFloat dx = fabs(x - drag->x);
+        if (dx >= kSGRExpandTravel && dx > fabs(dy)) drag->direction = SGRHorizontal;
+        else if (fabs(dy) >= kSGRExpandTravel) drag->direction = dy > 0 ? SGRReturning : SGRForward;
+        else return SGRUndecided;
+    }
+    if (drag->direction == SGRHorizontal) return SGRHorizontal;
+    if (drag->direction == SGRReturning && dy <= -kSGRExpandTravel) drag->direction = SGRForward;
+    if (drag->direction == SGRForward && dy >= kSGRExpandTravel) drag->direction = SGRReturning;
+    if ((drag->direction == SGRReturning && dy > 0) || (drag->direction == SGRForward && dy < 0)) drag->y = y;
+    return drag->direction;
 }
 
 typedef struct {

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.8 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.9 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
@@ -20,7 +20,9 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**30.8 preview** · The [mini player and tabs](docs/covi/search-308.png) use lighter glass and larger controls. Scroll down to [collapse the bar](docs/covi/collapsed-308.png), then drag back a little to [reopen it mid-list](docs/covi/expanded-308.png). You can still turn on Compact mini player. The top search result now separates the song title and artist from the duration.
+**30.9 preview** · [Watch the tab bar open mid-scroll](docs/covi/Covi-30.9-scroll.mp4). Drag down slightly to bring the tabs back, even if the list is still moving or you’ve just reached the bottom. You can change direction without lifting your finger. Swiping sideways through albums leaves the tabs alone.
+
+**30.8** · The [mini player and tabs](docs/covi/search-308.png) use lighter glass and larger controls. Scroll down to [collapse the bar](docs/covi/collapsed-308.png), then drag back a little to [reopen it mid-list](docs/covi/expanded-308.png). You can still turn on Compact mini player. The top search result now separates the song title and artist from the duration.
 
 **AutoDJ** · Hold [**Auto mix**](docs/covi/AutoDJ-30.7.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
 

@@ -11,6 +11,10 @@ Offline and Private Session show) under the tab bar. It plays issue #33.
     xcrun simctl launch <udid> com.vojta.tabbarharness shown
     xcrun simctl io <udid> screenshot shot.png
 
+`reverse` drags a single finger up, down 16 points, up again and down 16 points in the middle of the list.
+Look for four `PASS` lines, then `expanded` and `IN STEP` after both the last turn and the short return at the foot.
+The bar must also stay in step with its mini player during the `turns` and `nested` runs.
+
 `build.sh` runs `logos.pl -c generator=internal` over `TabBar.x` and `NowPlayingBar.x` from the
 checkout it sits in and links them with the real `Core/` and `SGRTokens.m`; `SRC=<other tweak/Sources>
 ./build.sh` builds an older tree instead, to compare. `stubs.m` stands in for the accent and repaint
