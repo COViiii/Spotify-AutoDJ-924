@@ -21,78 +21,13 @@
 // class's views in the tree's order, windows included.
 #if SG_DRIVER
 #import "Core/SGCore.h"
-#import "Core/SGNavigation.h"
 #import "Diagnostics.h"
-#import "SGNativeExceptionProbe.h"
-#import "SGNativePlaybackProvenance.h"
-#import "SGNativeTransitionProbe.h"
-#import "SGNativeRecipeGateProbe.h"
 #import "Headers/SPTPlayer.h"
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <objc/message.h>
-#include <stdatomic.h>
 
 static const NSTimeInterval kMainTimeout = 5;
-static NSString *const kDriverAutoMixPreferenceKey = @"spotifyglass.automix";
-// Same callback used by AutoMixSettings, declared here to keep Diagnostics
-// from importing the Shared layer.
-extern void SGAutoMixApply(BOOL on);
-extern NSDictionary *SGRPlayerMixUIDiagnostics(void);
-extern NSDictionary *SGRPlayerMixCoverDiagnostics(void);
-extern NSDictionary *SGRPlayerMixBadgeDiagnostics(void);
-
-@interface SGDriverMixUITrace : NSObject
-- (NSDictionary *)command:(NSString *)action;
-@end
-
-@implementation SGDriverMixUITrace {
-    CADisplayLink *_displayLink;
-    NSMutableArray<NSDictionary *> *_events;
-    NSDictionary *_last;
-    NSUInteger _dropped;
-}
-
-- (void)sample:(CADisplayLink *)link {
-    (void)link;
-    uint64_t ticks = mach_absolute_time();
-    NSMutableDictionary *current = [SGRPlayerMixUIDiagnostics() mutableCopy];
-    if ([current[@"visible"] boolValue]) {
-        [current addEntriesFromDictionary:SGRPlayerMixCoverDiagnostics()];
-        [current addEntriesFromDictionary:SGRPlayerMixBadgeDiagnostics()];
-    }
-    if ([_last isEqualToDictionary:current]) return;
-    _last = [current copy];
-    // A long song can fill the trace before the cue. Keep the latest
-    // changes so the trace stopped after handoff includes the actual fade.
-    if (_events.count == 96) {
-        [_events removeObjectAtIndex:0];
-        ++_dropped;
-    }
-    current[@"hostTicks"] = [NSString stringWithFormat:@"%llu", (unsigned long long)ticks];
-    [_events addObject:current];
-}
-
-- (NSDictionary *)command:(NSString *)action {
-    if ([action isEqualToString:@"start"]) {
-        [_displayLink invalidate];
-        _events = [NSMutableArray array];
-        _last = nil;
-        _dropped = 0;
-        _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(sample:)];
-        _displayLink.preferredFramesPerSecond = 30;
-        [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-        [self sample:_displayLink];
-    } else if ([action isEqualToString:@"stop"]) {
-        if (_displayLink) [self sample:_displayLink];
-        [_displayLink invalidate];
-        _displayLink = nil;
-    }
-    return @{@"armed":@(_displayLink != nil), @"events":[_events copy] ?: @[], @"dropped":@(_dropped)};
-}
-@end
-
-static SGDriverMixUITrace *mixUITrace;
 
 // A command that cannot go on throws, and SGDriverRun answers with the reason.
 static void fail(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2) __attribute__((noreturn));
@@ -117,46 +52,6 @@ static id onMain(id (^block)(void)) {
     });
     if (!answered) fail(@"the main thread did not answer in %.0f s", kMainTimeout);
     if (raised) @throw raised;
-    return result;
-}
-
-// Only this new opt-in command uses cancellable queued admission. Existing
-// driver command dispatch behavior remains unchanged.
-static NSDictionary *sourceBoundsOnMain(NSDictionary *params) {
-    __block atomic_uint admission;atomic_init(&admission,0); // queued/running/finished/cancelled
-    __block NSDictionary *result=nil;__block NSString *error=nil;__block NSException *raised=nil;
-    BOOL answered=SGRunOnMain(kMainTimeout,^{
-        unsigned queued=0;if(!atomic_compare_exchange_strong(&admission,&queued,1))return;
-        @try {result=SGAutoDJDiagnosticSourceBoundsCommand(params,&error);}
-        @catch(NSException *exception){raised=exception;}
-        atomic_store(&admission,2);
-    });
-    if(!answered){
-        unsigned queued=0;BOOL cancelled=atomic_compare_exchange_strong(&admission,&queued,3);
-        fail(@"%@",cancelled ? @"source-bounds command cancelled before Main admission" :
-            @"source-bounds command outcome unknown after Main admission; read status before retrying");
-    }
-    if(raised)@throw raised;
-    if(!result)fail(@"%@",error ?: @"source-bounds command failed");
-    return result;
-}
-
-static NSDictionary *futurePairOnMain(NSDictionary *params) {
-    __block atomic_uint admission;atomic_init(&admission,0); // queued/running/finished/cancelled
-    __block NSDictionary *result=nil;__block NSString *error=nil;__block NSException *raised=nil;
-    BOOL answered=SGRunOnMain(kMainTimeout,^{
-        unsigned queued=0;if(!atomic_compare_exchange_strong(&admission,&queued,1))return;
-        @try {result=SGAutoDJDiagnosticFuturePairCommand(params,&error);}
-        @catch(NSException *exception){raised=exception;}
-        atomic_store(&admission,2);
-    });
-    if(!answered){
-        unsigned queued=0;BOOL cancelled=atomic_compare_exchange_strong(&admission,&queued,3);
-        fail(@"%@",cancelled ? @"future-pair command cancelled before Main admission" :
-            @"future-pair command outcome unknown after Main admission; read status before retrying");
-    }
-    if(raised)@throw raised;
-    if(!result)fail(@"%@",error ?: @"future-pair command failed");
     return result;
 }
 
@@ -259,8 +154,10 @@ static NSArray *pair(CGPoint p) {
 
 // A finger down at `from`, moved to `to` over `duration` s at 60 Hz, held still `hold` s, lifted at `to`.
 // With no hold the last move is the lift, so a quick one flings.
-static NSTimeInterval sPress;
+static NSTimeInterval sPress;   // swipe --press, spent by the touch it was given for
 static NSDictionary *finger(CGPoint from, CGPoint to, NSTimeInterval duration, NSTimeInterval hold) {
+    NSTimeInterval press = sPress;
+    sPress = 0;
     requireTouches();
     __block UITouch *touch = nil;
     NSDictionary *down = onMain(^id {
@@ -290,7 +187,7 @@ static NSDictionary *finger(CGPoint from, CGPoint to, NSTimeInterval duration, N
         });
     };
     @try {
-        if (sPress > 0) { pause_(sPress); move(from, UITouchPhaseStationary); }
+        if (press > 0) { pause_(press); move(from, UITouchPhaseStationary); }
         NSUInteger steps = duration > 0 ? MAX(2, (NSUInteger)(duration * 60)) : 0;
         for (NSUInteger i = 1; i <= steps; i++) {
             pause_(1.0 / 60);
@@ -340,7 +237,8 @@ static NSString *textOf(UIView *view) {
     if ([view isKindOfClass:UIButton.class]) return ((UIButton *)view).currentTitle;
     if (![view respondsToSelector:@selector(text)] || [view methodSignatureForSelector:@selector(text)].methodReturnType[0] != '@') return nil;
     id text = ((id (*)(id, SEL))objc_msgSend)(view, @selector(text));
-    return [text isKindOfClass:NSString.class] ? text : nil;
+    // A Mod Settings title wearing "New" ends in the capsule's attachment character.
+    return [text isKindOfClass:NSString.class] ? [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""] : nil;
 }
 
 static BOOL isShown(UIView *view) {
@@ -379,6 +277,13 @@ static BOOL matches(UIView *view, NSDictionary *p) {
     if (p[@"label"] && !same(view.accessibilityLabel, p[@"label"], contains)) return NO;
     if (p[@"text"] && !same(textOf(view), p[@"text"], contains)) return NO;
     return YES;
+}
+
+// Whether a tap on the middle of `view` reaches it: a submenu lies over its parent's rows, which stay in the tree.
+static BOOL takesTaps(UIView *view) {
+    CGPoint middle = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:nil];
+    UIView *hit = [view.window hitTest:middle withEvent:nil];
+    return hit && ([view isDescendantOfView:hit] || [hit isDescendantOfView:view]);
 }
 
 static UIViewController *topController(NSMutableArray<NSString *> *path, NSMutableArray<NSString *> *presented);
@@ -511,9 +416,8 @@ static UIView *controllerView(NSString *name) {
     Class cls = NSClassFromString(name);
     if (!cls) return nil;
     for (UIWindow *window in windows()) {
-        __block UIView *found = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (!found && [view.nextResponder isKindOfClass:cls] && isShown(view)) found = view;
+        UIView *found = SGFirstView(window, ^BOOL(UIView *view) {
+            return [view.nextResponder isKindOfClass:cls] && isShown(view);
         });
         if (found) return found;
     }
@@ -532,9 +436,8 @@ static BOOL isMenuPart(UIView *view) {
 
 static UIView *shownMenu(void) {
     for (UIWindow *window in windows()) {
-        __block UIView *found = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (!found && [NSStringFromClass(view.class) hasPrefix:@"_UIContextMenuView"] && isShown(view)) found = view;
+        UIView *found = SGFirstView(window, ^BOOL(UIView *view) {
+            return [NSStringFromClass(view.class) hasPrefix:@"_UIContextMenuView"] && isShown(view);
         });
         if (found) return found;
     }
@@ -628,9 +531,10 @@ static UIView *firstResponder(void) {
 static NSArray<UIView *> *tabItems(NSMutableArray<NSString *> *titles) {
     for (UIWindow *window in windows()) {
         __block UIView *bar = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (bar || !isShown(view)) return;
+        SGFirstView(window, ^BOOL(UIView *view) {
+            if (!isShown(view)) return NO;
             if ([view isKindOfClass:UITabBar.class] || [NSStringFromClass(view.class) isEqualToString:@"_TtC23NavigationUI_TabBarImpl10TabBarView"]) bar = view;
+            return bar != nil;
         });
         if (!bar) continue;
         NSMutableArray<UIView *> *items = [NSMutableArray array];
@@ -665,8 +569,9 @@ static NSArray<UIView *> *tabItems(NSMutableArray<NSString *> *titles) {
             for (UIView *item in SGRowIn(bar).arrangedSubviews) {
                 if (!isShown(item)) continue;
                 __block NSString *title = item.accessibilityLabel;
-                SGForEachView(item, ^(UIView *v) {
+                SGFirstView(item, ^BOOL(UIView *v) {
                     if (!title.length && textOf(v).length) title = textOf(v);
+                    return title.length > 0;
                 });
                 [items addObject:item];
                 [titles addObject:title ?: @""];
@@ -1009,12 +914,17 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
             },
             @"player.close" : ^NSDictionary *(NSDictionary *p) {
                 NSDictionary *where = onMain(^id {
+                    // The redesign's grabber; under a player style, and in Spotify's look, the arrow's corner.
+                    UIView *grabber = pick(@{@"id" : @"vitrine-player-grabber-touch"}, nil);
+                    if (grabber && [grabber.window hitTest:[grabber convertPoint:CGPointMake(CGRectGetMidX(grabber.bounds), CGRectGetMidY(grabber.bounds)) toView:nil] withEvent:nil] == grabber) {
+                        return @{@"point" : [NSValue valueWithCGPoint:screenCenter(grabber)], @"target" : describe(grabber)};
+                    }
                     for (NSString *identifier in @[@"now-playing-minimize-button", @"mobile-nowplaying-close-button"]) {
-                        UIView *button = pick(@{@"id" : identifier}, nil);
+                        UIView *button = grabber ? findAll(@{@"id" : identifier}, nil).firstObject : pick(@{@"id" : identifier}, nil);
                         if (button) return @{@"point" : [NSValue valueWithCGPoint:screenCenter(button)], @"target" : describe(button)};
                     }
                     if (!playerShown()) return @{};
-                    fail(@"the player is open but its down arrow is not found");
+                    fail(@"the player is open but neither its grabber nor its down arrow is found");
                 });
                 if (!where.count) return @{@"note" : @"the player was not open"};
                 return touchAt(where, 0.08);
@@ -1023,8 +933,14 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                 NSDictionary *where = onMain(^id {
                     Class player = NSClassFromString(kPlayerClass);
                     UIView *more = nil;
+                    // The redesign's ⋯ in the title row; under a player style, and in Spotify's look, the corner's.
+                    for (UIView *view in findAll(@{@"id" : @"vitrine-player-more"}, nil)) {
+                        CGPoint middle = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:nil];
+                        if (isShown(view) && [[view.window hitTest:middle withEvent:nil] isDescendantOfView:view]) return @{@"point" : [NSValue valueWithCGPoint:screenCenter(view)], @"target" : describe(view)};
+                    }
+                    BOOL redesigned = findAll(@{@"id" : @"vitrine-player-more"}, nil).count > 0;
                     for (UIView *view in findAll(@{@"id" : @"Context menu"}, nil)) {
-                        if (isShown(view) && insideController(view, player)) more = view;
+                        if ((redesigned || isShown(view)) && insideController(view, player)) more = view;
                     }
                     if (!more) fail(@"%@", playerShown() ? @"the player's ⋯ (id=Context menu) is not shown" : @"the player is not open (player.open)");
                     return @{@"point" : [NSValue valueWithCGPoint:screenCenter(more)], @"target" : describe(more)};
@@ -1036,8 +952,8 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                 if (!title) fail(@"menu.pick takes the row's title");
                 NSDictionary *where = onMain(^id {
                     if (!shownMenu()) fail(@"no menu is up");
-                    UIView *row = titled(title, ^BOOL(UIView *v) { return insideMenu(v); });
-                    if (!row) fail(@"the menu has no row \"%@\"", title);
+                    UIView *row = titled(title, ^BOOL(UIView *v) { return insideMenu(v) && takesTaps(v); });
+                    if (!row) fail(@"the menu has no row \"%@\" that is on the screen and not covered", title);
                     return @{@"point" : [NSValue valueWithCGPoint:screenCenter(row)], @"target" : describe(row)};
                 });
                 return touchAt(where, 0.08);
@@ -1065,14 +981,14 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                     return @{@"speed" : @(SGPlayerSpeed())};
                 });
             },
-            // The mod's own output gain, 0 to 1, as the sleep timer fades with: gain 0 mutes a test run on the simulator,
-            // which has no volume control.
+            // The mod's own output gain, 0 to 1, as the sleep timer fades with. In the simulator, which has no volume
+            // control, a factor of its own over that gain: 0 from launch on, until this sends more.
             @"gain" : ^NSDictionary *(NSDictionary *p) {
                 id value = p[@"value"] ?: p[@"arg"];
                 if (!value) fail(@"gain takes 0 to 1");
                 float gain = [value floatValue];
                 return onMain(^id {
-                    SGPlayerSetGain(gain);
+                    if (!SGPlayerSetTestGain(gain)) SGPlayerSetGain(gain);
                     return @{@"gain" : @(gain)};
                 });
             },
@@ -1091,213 +1007,6 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                 if (!result) fail(@"%@", error);
                 return result;
             },
-            // File-driver only: exercise the same preference + apply path as
-            // the Smart AutoDJ switch without adding a visible diagnostics UI.
-            @"automix.smart" : ^NSDictionary *(NSDictionary *p) {
-                id raw=p[@"enabled"];
-                if(![raw isKindOfClass:NSString.class]||(![raw isEqual:@"true"]&&![raw isEqual:@"false"]))
-                    fail(@"automix.smart takes enabled=true or enabled=false");
-                BOOL enabled=[raw isEqual:@"true"];
-                return onMain(^id {
-                    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-                    NSString *key=kDriverAutoMixPreferenceKey;
-                    BOOL prior=[defaults boolForKey:key];
-                    if(prior!=enabled){[defaults setBool:enabled forKey:key];SGAutoMixApply(enabled);}
-                    return @{ @"enabled":@([defaults boolForKey:key]), @"changed":@(prior!=enabled) };
-                });
-            },
-            // Driver-only, allowlisted per-style audition preference. This never changes
-            // the normal AutoDJ setting or native playback metadata; `clear` restores absence.
-            @"automix.style-audition" : ^NSDictionary *(NSDictionary *p) {
-                id raw=p[@"style"];
-                NSSet<NSString *> *allowed=[NSSet setWithArray:@[
-                    @"echo", @"echo-delay", @"filter", @"filter-nonbeat-audition",
-                    @"loop", @"loop-two-beat", @"loop-four-beat",
-                    @"stutter", @"stutter-one-beat", @"stutter-halving-end", @"stutter-phrase-end",
-                    @"reverb", @"native-reverb-over-base", @"underwater", @"underwater-low-pass",
-                    @"tempo", @"slow-down", @"speed-up", @"slow-down-speed-up",
-                    @"phrase-aligned-eq", @"geometry-linear-8s", @"filter-full-gain", @"filter-early-sweep"
-                ]];
-                if(![raw isKindOfClass:NSString.class]||![raw length]||[raw length]>64||
-                   (![(NSString *)raw isEqual:@"clear"]&&![allowed containsObject:raw]))
-                    fail(@"automix.style-audition takes style=<known driver audition name>|clear");
-                return onMain(^id {
-                    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-                    NSString *key=@"spotifyglass.autodj.styleAudition";
-                    id prior=[defaults objectForKey:key];
-                    NSString *next=[raw isEqual:@"clear"]?nil:raw;
-                    if((prior||next)&&![prior isEqual:next]){
-                        if(next)[defaults setObject:next forKey:key];
-                        else [defaults removeObjectForKey:key];
-                        [defaults synchronize];
-                    }
-                    id current=[defaults objectForKey:key];
-                    return @{ @"style":current?:NSNull.null,
-                        @"changed":@((prior||current)&&![prior isEqual:current]),
-                        @"diagnosticOnly":@YES,
-                        @"smartAutoDJEnabled":@([defaults boolForKey:kDriverAutoMixPreferenceKey]) };
-                });
-            },
-            // Supplied JSON candidates/map and a decimal-string uint64 seed; no playback attachment.
-            @"automix.plan" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error;
-                NSDictionary *result = SGAutoDJPlanCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.status" : ^NSDictionary *(NSDictionary *p) {
-                // The file bridge has one worker. Never leave it indefinitely
-                // blocked in StreamingStatus's synchronous Main hop.
-                return onMain(^id { return SGAutoDJStreamingStatus(); });
-            },
-            @"navigation.route" : ^NSDictionary *(NSDictionary *p) {
-                NSString *text = p[@"uri"] ?: p[@"arg"];
-                NSURL *uri = text.length ? [NSURL URLWithString:text] : nil;
-                if (!uri) fail(@"navigation.route takes uri=spotify:…");
-                return onMain(^id {
-                    NSString *via = nil;
-                    SGLinkRoute route = SGSpotifyURIRoute(uri, &via);
-                    return @{ @"uri" : uri.absoluteString, @"route" : @(route), @"via" : via ?: @"" };
-                });
-            },
-            @"navigation.open" : ^NSDictionary *(NSDictionary *p) {
-                NSString *text = p[@"uri"] ?: p[@"arg"];
-                NSURL *uri = text.length ? [NSURL URLWithString:text] : nil;
-                if (!uri) fail(@"navigation.open takes uri=spotify:…");
-                return onMain(^id {
-                    NSString *via = nil;
-                    SGLinkRoute route = SGSpotifyURIRoute(uri, &via);
-                    if (route != SGLinkRouteOpens) fail(@"Spotify's dispatcher does not accept %@ (route %ld)", uri.absoluteString, (long)route);
-                    if (!SGOpenSpotifyURI(uri)) fail(@"Spotify's dispatcher did not dispatch %@", uri.absoluteString);
-                    return @{ @"uri" : uri.absoluteString, @"dispatched" : @YES, @"via" : via ?: @"" };
-                });
-            },
-            @"automix.source-bounds" : ^NSDictionary *(NSDictionary *p) {
-                return sourceBoundsOnMain(p);
-            },
-            @"automix.future-pair" : ^NSDictionary *(NSDictionary *p) {
-                return futurePairOnMain(p);
-            },
-            @"automix.analyze" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeAnalyzeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.exception-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeExceptionProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.playback-provenance" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativePlaybackProvenanceCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.update-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeUpdateProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.calculation-scope" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeCalculationScopeProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.current-recipe-refresh" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeCurrentRecipeRefreshCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.transition-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeTransitionProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.mix-ui-trace" : ^NSDictionary *(NSDictionary *p) {
-                NSString *action = p[@"action"] ?: @"status";
-                if (![@[@"start", @"status", @"stop"] containsObject:action]) fail(@"invalid Mix UI trace action");
-                return onMain(^id {
-                    if (!mixUITrace) mixUITrace = [SGDriverMixUITrace new];
-                    return [mixUITrace command:action];
-                });
-            },
-            @"automix.recipe-gate-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGNativeRecipeGateProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.mixability" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeMixabilityCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.native-settings" : ^NSDictionary *(NSDictionary *p) {
-                NSString *action = p[@"action"] ?: @"get";
-                if (![@[@"get", @"set"] containsObject:action]) fail(@"action must be get or set");
-                NSMutableDictionary *request = [p mutableCopy];
-                request[@"query"] = [action isEqual:@"set"] ? @"settings-set" : @"settings";
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeAnalyzeCommand(request, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.render-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeRenderProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.track-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeTrackProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.context-probe" : ^NSDictionary *(NSDictionary *p) {
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJNativeContextProbeCommand(p, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.capture" : ^NSDictionary *(NSDictionary *p) {
-                onMain(^id { SGAutoDJSilenceInstall(); return @{}; });
-                NSDictionary *parameters=p;
-                if(p[@"rollJSON"]){
-                    NSData *json=[p[@"rollJSON"] isKindOfClass:NSString.class]?
-                        [p[@"rollJSON"] dataUsingEncoding:NSUTF8StringEncoding]:nil;
-                    id decoded=json?[NSJSONSerialization JSONObjectWithData:json options:0 error:NULL]:nil;
-                    if(![decoded isKindOfClass:NSDictionary.class]||p.count!=1)
-                        fail(@"rollJSON must be the only parameter and contain one JSON capture command object");
-                    parameters=decoded;
-                }
-                NSString *error = nil;
-                NSDictionary *result = SGAutoDJCaptureCommand(parameters, &error);
-                if (!result) fail(@"%@", error);
-                return result;
-            },
-            @"automix.echo-trial" : ^NSDictionary *(NSDictionary *p) {
-                NSDictionary *parameters = p;
-                if (p[@"trialJSON"]) {
-                    NSData *json = [p[@"trialJSON"] dataUsingEncoding:NSUTF8StringEncoding];
-                    id decoded = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL] : nil;
-                    if (![decoded isKindOfClass:NSDictionary.class] || p.count != 1)
-                        fail(@"trialJSON must be the only parameter and contain one JSON object");
-                    parameters = decoded;
-                }
-                __block NSString *error = nil;
-                NSDictionary *result = onMain(^id { return SGAutoDJEchoTrialCommand(parameters, &error); });
-                if (!result) fail(@"%@", error ?: @"echo-trial command failed");
-                return result;
-            },
             // Karaoke on or off: sing 1, sing 0.
             @"sing" : ^NSDictionary *(NSDictionary *p) {
                 BOOL on = [(p[@"value"] ?: p[@"arg"]) boolValue];
@@ -1311,23 +1020,6 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                 return onMain(^id {
                     SGRPlayerShowLandscape(on);
                     return @{@"landscape" : @(on)};
-                });
-            },
-            @"player.repeat-off" : ^NSDictionary *(NSDictionary *p) {
-                return onMain(^id {
-                    id<SPTPlayer> player = requirePlayer();
-                    SPTPlayerState *state = player.state;
-                    SEL getter = NSSelectorFromString(@"playbackId");
-                    id playbackID = [state respondsToSelector:getter] ?
-                        ((id (*)(id, SEL))objc_msgSend)(state, getter) : nil;
-                    if (!state.options || ![playbackID isKindOfClass:NSString.class] ||
-                        ![playbackID length] || ![playbackID isEqual:p[@"playbackID"]])
-                        fail(@"repeat-off requires the current playbackID and readable options");
-                    BOOL track = state.options.repeatingTrack;
-                    BOOL context = state.options.repeatingContext;
-                    if (track) [player setRepeatingTrack:NO];
-                    if (context || track) [player setRepeatingContext:NO];
-                    return @{@"requestSent":@(track || context), @"playbackID":playbackID};
                 });
             },
             @"play" : ^NSDictionary *(NSDictionary *p) {
@@ -1379,14 +1071,8 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                 if (![key hasPrefix:@"spotifyglass."]) fail(@"pref takes --key spotifyglass.<name>");
                 NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
                 if (p[@"remove"]) [store removeObjectForKey:key];
-                else if (p[@"json"]) {
-                    id value = [NSJSONSerialization JSONObjectWithData:[p[@"json"] dataUsingEncoding:NSUTF8StringEncoding] options:NSJSONReadingFragmentsAllowed error:nil];
-                    if (!value || ![NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]) fail(@"pref json must be a property-list value");
-                    [store setObject:value forKey:key];
-                }
                 else if (p[@"text"]) [store setObject:p[@"text"] forKey:key];
                 else if (p[@"value"]) [store setInteger:[p[@"value"] integerValue] forKey:key];
-                SGPrefsChanged();
                 return @{@"key" : key, @"now" : [store objectForKey:key] ?: [NSNull null]};
             },
             @"settings.open" : ^NSDictionary *(NSDictionary *p) {
@@ -1477,7 +1163,7 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
 }
 
 static NSSet<NSString *> *readOnly(void) {
-    return [NSSet setWithArray:@[@"find", @"state", @"screenshot", @"log", @"wait", @"get", @"layers", @"navigation.route"]];
+    return [NSSet setWithArray:@[@"find", @"state", @"screenshot", @"log", @"wait", @"get", @"layers"]];
 }
 
 BOOL SGDriverHandles(NSString *command) {

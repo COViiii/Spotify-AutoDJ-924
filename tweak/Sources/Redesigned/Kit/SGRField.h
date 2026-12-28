@@ -3,7 +3,7 @@
 // artwork itself at the top, blurred and dimmed and dissolving into the color (showsBackdrop).
 //
 // Nothing is blurred live and nothing is masked: the view draws a solid color layer, a black gradient
-// layer (the redesign is AMOLED throughout, fading the color to black down the page) and at most one
+// layer (fading the player's color to black, and a page's to a darker shade of itself) and at most one
 // bitmap layer rendered off the main thread, so it costs a few composited layers while the page moves. A new color or bitmap crossfades over
 // SGRCrossfade; the same image again is a no-op.
 //
@@ -49,19 +49,17 @@
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its
-// backdrop meets the color. Set before the first artwork.
+// backdrop meets the color. Such a page keeps the color to its foot, a little darker there, instead of fading to
+// black (SGRPageColorFor). Set before the first artwork.
 @property (nonatomic) BOOL mainColor;
 
 // A color Spotify already has for the page (the player's background color, the album's wash), made fit
 // to be a field and shown until the first artwork has been read; ignored after that.
 - (void)setProvisionalColor:(UIColor *)color;
-// Drops the prior track's artwork and shows only a neutral/Spotify-colored field while verified art is unavailable.
-- (void)showArtworkPlaceholderWithColor:(UIColor *)color animated:(BOOL)animated;
 // Reads the artwork off the main thread and crossfades the result in (without animation when
 // `animated` is NO or the field is not in a window). The same image, or the same non-nil identity,
 // as the last call is a no-op, and a result that lands after a newer call is dropped. nil keeps
 // what the field shows.
-- (void)prepareArtwork:(UIImage *)image;
 - (void)setArtwork:(UIImage *)image identity:(NSString *)identity animated:(BOOL)animated;
 
 // A page that comes in whole rather than a piece at a time: until the field has read its first artwork, a veil

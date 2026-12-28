@@ -1,3 +1,4 @@
+#import "SGAutoDJTaste.h"
 #import "StreamingAutoDJ.h"
 // Spotify owns the queue and asks Automix for its native candidate menu.
 // Keep the native wrapper and scores while narrowing the menu to the Smart recipe.
@@ -25,14 +26,39 @@ static double durationInSeconds(id value) {
     if (![value isKindOfClass:NSString.class] && ![value isKindOfClass:NSNumber.class]) return 0;
     return [value doubleValue]/1000.;
 }
-// Keep only the latest state of each stage. No track or account identifiers.
+// Keep a bounded timeline so events between two external polls survive.
 void SGAutoDJReportStage(NSString *stage, NSString *value) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    if (!stage.length || !value.length) return;
+    static dispatch_queue_t writer;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        writer=dispatch_queue_create("covi.autodj.diagnostics",DISPATCH_QUEUE_SERIAL);
+    });
+    double at=NSProcessInfo.processInfo.systemUptime;
+    dispatch_async(writer, ^{
         static NSMutableDictionary *report;
-        if (!report) report=[NSMutableDictionary dictionary];
-        if ([report[stage] isEqual:value]) return;
+        static NSMutableArray *events;
+        static NSUInteger sequence, attempt;
+        static NSString *cache;
+        if (!report) {
+            report=[NSMutableDictionary dictionary];
+            events=[NSMutableArray array];
+            cache=NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject;
+            report[@"run"]=NSUUID.UUID.UUIDString;
+        }
+        if ([stage isEqual:@"searchWire"]) {
+            ++attempt;
+            NSArray *persistent=@[@"revision",@"adapter",@"stateClient",@"binding",@"run",@"player",@"connect",@"output"];
+            for (NSString *key in report.allKeys)
+                if (![persistent containsObject:key]) [report removeObjectForKey:key];
+        }
+        if ([report[stage] isEqual:value] && ![stage isEqual:@"ack"] && ![stage isEqual:@"queueCommand"]) return;
         report[stage]=value;
-        NSString *cache=NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject;
+        report[@"attempt"]=@(attempt);
+        [events addObject:@{@"sequence":@(++sequence),@"attempt":@(attempt),
+            @"time":@(NSDate.date.timeIntervalSince1970),@"uptime":@(at),@"stage":stage,@"value":value}];
+        if (events.count>256) [events removeObjectAtIndex:0];
+        report[@"timeline"]=events;
         [report writeToFile:[cache stringByAppendingPathComponent:@"AutoDJ-status.plist"] atomically:YES];
     });
 }
@@ -89,12 +115,20 @@ static SGMenuObserver *observer;
         double ad=i==1?state.duration:durationInSeconds(a.metadata[@"duration"]);
         double bd=durationInSeconds(b.metadata[@"duration"]);
         if (!uri || !next || !(ad>0 && bd>0 && ad<=86400 && bd<=86400)) continue;
-        NSDictionary *pair=@{@"uri":uri,@"nextURI":next,@"future":@(i>1),@"context":context?:@"",@"duration":@(ad),@"incoming":@(bd),
+        NSDictionary *pair=@{@"uri":uri,@"nextURI":next,@"future":@(i>1),@"context":context?:@"",@"contextURI":context?:@"",
+            @"sessionID":[state respondsToSelector:@selector(sessionID)]?[state valueForKey:@"sessionID"]?:@"":@"",
+            @"duration":@(ad),@"incoming":@(bd),
             @"trackTitle":a.trackTitle?:uri,@"nextTitle":b.trackTitle?:next,
             @"controlRevision":@(SGAutoDJControlEpochRead()),@"position":@(i==1?SGSingSourcePosition(state):0),@"blend":@(MAX(1,settings.milliseconds/1000.)),
             @"uid":[a respondsToSelector:@selector(UID)]?[a valueForKey:@"UID"]?:@"":@"",
             @"nextUID":[b respondsToSelector:@selector(UID)]?[b valueForKey:@"UID"]?:@"":@"",
             @"playbackID":[state respondsToSelector:@selector(playbackId)]?[state valueForKey:@"playbackId"]?:@"":@""};
+        if (i==1 && SGAutoDJPortableHost() && SGAutoDJCanUsePlayerMenu(pair)) {
+            NSMutableDictionary *active=[pair mutableCopy];
+            active[@"playerMenu"]=@YES;
+            active[@"menuDeadline"]=@(NSProcessInfo.processInfo.systemUptime+3.);
+            pair=[active copy];
+        }
         [pairs addObject:pair];
     }
     SGAutoDJReportStage(@"pairs",@(pairs.count).stringValue);
@@ -184,11 +218,19 @@ static NSData *selectedMenu(NSData *data, NSDictionary *plan) {
             NSMutableArray *transition=SGPBParse(t.payload);
             SGPBField *cue=SGPBFirst(transition,1);
             if (cue.wire!=2 || !cue.payload) return nil;
-            cue.payload=overlap;
+            if (plan[@"sourceCue"] && ![cue.payload isEqual:plan[@"sourceCue"]]) return nil;
+            if ([plan[@"nativeOriginal"] boolValue]) {
+                if (![cue.payload isEqual:overlap]) return nil;
+            } else cue.payload=overlap;
             NSUInteger pr=0;
             for (SGPBField *p in [transition copy]) {
                 if (p.number!=3) continue;
                 if (pr++!=[plan[@"nativePresetRank"] unsignedIntegerValue]) { [transition removeObject:p]; continue; }
+                if (plan[@"sourceCue"] || [plan[@"nativeOriginal"] boolValue]) {
+                    if (![SGPBFirst(SGPBParse(p.payload),1).payload isEqual:preset]) return nil;
+                    replaced=YES;
+                    continue;
+                }
                 NSData *updated=SGPBEdit(p.payload,@[@1],^NSData *(NSData *unused){return preset;});
                 if (!updated) return nil;
                 p.payload=updated;
@@ -213,7 +255,7 @@ static BOOL unaryBlock(id block) {
 }
 static NSArray *policy(NSDictionary *p) {
     NSString *key=SGAutoDJPairPreferenceKey(p[@"uri"],p[@"nextURI"]);
-    return @[p[@"context"],p[@"uri"],p[@"nextURI"],p[@"uid"],p[@"nextUID"],p[@"duration"],p[@"incoming"],p[@"blend"],
+    return @[SGDJProfile(),p[@"context"],p[@"uri"],p[@"nextURI"],p[@"uid"],p[@"nextUID"],p[@"duration"],p[@"incoming"],p[@"blend"],
         SGAutoDJPairPreference(key)?:@"", [NSUserDefaults.standardUserDefaults stringForKey:SGAutoDJPreferredStyleKey]?:@"",@(SGAutoDJStretchPercent()), @(SGAutoDJPrefersLongOverlap())];
 }
 static NSDictionary *rankMenu(NSData *data, NSDictionary *p) {
@@ -265,14 +307,17 @@ static void prepare(NSArray *pairs) {
 }
 static id menuCallback(id transport, NSString *service, NSString *method, NSData *request, id callback) {
 
-    if (SGAutoDJUsesPlayerRuntime() && !nativeFallbackOnly) return callback;
-    if (objc_getAssociatedObject(callback,&ownedCallback)) return callback;
+    // The portable runtime can also accept a native menu for an exact
+    // occurrence when the ordered queue cannot prove the provider.
+    BOOL fallback = nativeFallbackOnly || (SGAutoDJPortableHost() && SGAutoDJUsesPlayerRuntime());
+    if (SGAutoDJUsesPlayerRuntime() && !fallback) return callback;
+    if (objc_getAssociatedObject(callback,&ownedCallback) || SGAutoDJIsAnalysisCallback(callback)) return callback;
     // The player can populate its queue without a previous Automix call.
     // Capture the shared transport before filtering by service, then warm the queue.
     BOOL playerService=[service isEqual:@"spotify.player.esperanto.proto.ContextPlayer"] ||
         [service isEqual:@"spotify.playlist_esperanto.proto.PlaylistPlayService"] ||
         [service isEqual:@"spotify.automix.esperanto.proto.Automix"];
-    if (!nativeFallbackOnly && playerService && observer) {
+    if (!fallback && playerService && observer) {
         @synchronized(observer) {
             Class bridge=NSClassFromString(@"SPTEsperantoTransportBridgeImpl");
             if (!menuTransport || ([transport isKindOfClass:bridge] && ![menuTransport isKindOfClass:bridge])) {
@@ -286,28 +331,38 @@ static id menuCallback(id transport, NSString *service, NSString *method, NSData
     if (![service isEqual:@"spotify.automix.esperanto.proto.Automix"] ||
         ![method isEqual:@"GetComputedTransitions"] || !unaryBlock(callback)) return callback;
     NSDictionary *sent=match(request);
-    SGAutoDJReportStage(@"request",sent?@"matched":@"unmatched");
+    BOOL portable=SGAutoDJPortableHost() && SGAutoDJUsesPlayerRuntime();
+    SGAutoDJReportStage(@"request",!sent?@"unmatched":[sent[@"future"] boolValue]?@"future":@"current");
     // Spotify may request the menu before the player observer receives its queue.
     // Resolve that case on delivery, requiring an exact pair and unchanged settings.
-    if (!sent && (nativeFallbackOnly || !SGFlag(SGKeyAutoMix,NO))) return callback;
-    if (nativeFallbackOnly && [sent[@"future"] boolValue]) return callback;
+    if (!sent && ((fallback && !portable) || !SGFlag(SGKeyAutoMix,NO))) return callback;
+    double sentAt=NSProcessInfo.processInfo.systemUptime;
+    if (fallback && [sent[@"future"] boolValue]) return callback;
     uint64_t revision=sent ? [sent[@"controlRevision"] unsignedLongLongValue] : SGAutoDJControlEpochRead();
     void (^original)(NSData *)=callback;
     void (^filtered)(NSData *)=^(NSData *data){
         NSDictionary *p=match(request);
-        if (nativeFallbackOnly) {
-            NSDictionary *plan=nil;
-            if (p && ![p[@"future"] boolValue] && revision==SGAutoDJControlEpochRead() &&
-                [p[@"context"] isEqual:sent[@"context"]] &&
-                [p[@"controlRevision"] unsignedLongLongValue]==revision &&
-                [p[@"playbackID"] isEqual:sent[@"playbackID"]] && [p[@"uid"] isEqual:sent[@"uid"]] &&
-                [p[@"nextUID"] isEqual:sent[@"nextUID"]] && SGFlag(SGKeyAutoMix,NO))
-                plan=SGAutoDJTakeNativeMenuFallback(p,data,revision);
+        if (fallback) {
+            BOOL same=sent ? ([p[@"context"] isEqual:sent[@"context"]] &&
+                [p[@"sessionID"] isEqual:sent[@"sessionID"]] && [p[@"playbackID"] isEqual:sent[@"playbackID"]] &&
+                [p[@"uid"] isEqual:sent[@"uid"]] && [p[@"nextUID"] isEqual:sent[@"nextUID"]]) :
+                (portable && NSProcessInfo.processInfo.systemUptime-sentAt<3.);
+            BOOL valid=p && same && ![p[@"future"] boolValue] && revision==SGAutoDJControlEpochRead() &&
+                [p[@"controlRevision"] unsignedLongLongValue]==revision && SGFlag(SGKeyAutoMix,NO) &&
+                (!portable || ([p[@"playerMenu"] boolValue] && [p[@"menuDeadline"] doubleValue]>NSProcessInfo.processInfo.systemUptime));
+            NSDictionary *plan=valid?SGAutoDJTakeNativeMenuFallback(p,data,revision):nil;
             NSData *replacement=plan ? selectedMenu(data,plan) : nil;
-            if (replacement && revision==SGAutoDJControlEpochRead()) {
-                SGAutoDJRecordNativeMenuFallback(p,plan);
+            if (replacement && revision==SGAutoDJControlEpochRead() && [match(request) isEqual:p]) {
                 original(replacement);
-            } else original(data);
+                if (SGAutoDJControlEpochRead()!=revision) return;
+                SGAutoDJRecordNativeMenuFallback(p,plan);
+                SGAutoDJReportStage(@"nativeMenuMs",[plan[@"durationMs"] stringValue]);
+                SGAutoDJReportStage(@"delivery",@"original-cue-and-preset");
+                if (portable) dispatch_async(dispatch_get_main_queue(), ^{ SGAutoDJStreamingRefresh(); });
+            } else {
+                SGAutoDJReportStage(@"delivery",!valid?@"no-current-admission":!plan?@"no-usable-cue":@"changed-before-delivery");
+                original(data);
+            }
             return;
         }
         NSData *menu=nil;
@@ -437,23 +492,29 @@ static BOOL getterMatches(Class cls, NSString *name, const char *expected) {
     if (menuSignature(transport)) { %init(SGMenu926, SGMenuTransport=transport); }
     if (menuSignature(bridge)) { %init(SGMenuBridge926, SGMenuBridge=bridge); }
     dispatch_async(dispatch_get_main_queue(),^{
+        SGAutoDJReportStage(@"revision",@"SearchMix-924-P31");
         SGAutoDJReportStage(@"adapter",@"ready");
         observer=[SGMenuObserver new]; SGAddPlayerStateObserver(observer);
         [observer playerStateDidReport:SGPlayerState()];
         if (!nativeFallbackOnly) {
             // Some player versions publish only track changes. Refresh timed cues
             // between events while the local player is active.
-            [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
+            // repeats: timed cues can change between track events; ends with the player session at process exit
+            NSTimer *refresh = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
+                if (!SGFlag(SGKeyAutoMix,NO)) return;
                 SPTPlayerState *live=SGPlayerState();
-                if (live.isPlaying && SGFlag(SGKeyAutoMix,NO))
+                if (live.isPlaying)
                     [observer playerStateDidReport:live];
             }];
+            refresh.tolerance = .2;
         }
         for (NSString *name in @[@"SGAutoDJPlanSettingsChanged",@"spotifyglass.autodj.musicMapChanged"]) {
-            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
                 usingBlock:^(NSNotification *note){
+                    dispatch_async(dispatch_get_main_queue(), ^{
                     @synchronized(observer){ [ahead removeAllObjects]; }
                     [observer playerStateDidReport:SGPlayerState()];
+                    });
                 }];
         }
     });

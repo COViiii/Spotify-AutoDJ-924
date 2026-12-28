@@ -22,8 +22,13 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/Player/SpeedPitch.h"
 #import "Shared/SponsorBlock/SGSponsorBlockOverlay.h"
+#import "PlayerChip.h"
 #import "Player.h"
+#import "PlayerChorus.h"
+#import "Shared/AutoMix/StreamingAutoDJ.h"
+#import "SGRRestartControl.inc"
 
 static const CGFloat kSkipGlyphSize = 32, kPlayGlyphSize = 44;
 // A spinner that is still up this long after a state change is buffering, not a track starting.
@@ -48,38 +53,6 @@ void SGRPlayerVanish(UIView *view) {
     view.accessibilityElementsHidden = YES;
 }
 
-static BOOL containsTransport(UIView *root, NSString *identifier) {
-    __block BOOL found = NO;
-    if ([root.accessibilityIdentifier isEqualToString:identifier]) return YES;
-    SGForEachView(root, ^(UIView *view) { if ([view.accessibilityIdentifier isEqualToString:identifier]) found = YES; });
-    return found;
-}
-static void removeTransportExtra(UIView *view) {
-    if (!view) return;
-    SGRSuppress(view);
-    SGRPlayerVanish(view);
-}
-static void removeExtraControls(UIView *host) {
-    UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
-    // Find the real transport row by its three actions, irrespective of how
-    // many wrappers or extra controls Spotify includes in this playback mode.
-    for (UIView *row = play.superview; row && row != host; row = row.superview) {
-        if (![row isKindOfClass:UIStackView.class]) continue;
-        if (!containsTransport(row, @"SPTNowPlayingPreviousTrackButton") || !containsTransport(row, @"SPTNowPlayingNextTrackButton")) continue;
-        for (UIView *item in ((UIStackView *)row).arrangedSubviews) {
-            BOOL keep = containsTransport(item, @"SPTNowPlayingPreviousTrackButton")
-                || containsTransport(item, @"SPTNowPlayingPlayButton")
-                || containsTransport(item, @"SPTNowPlayingNextTrackButton");
-            if (!keep) removeTransportExtra(item);
-        }
-        break;
-    }
-    SGForEachView(host, ^(UIView *view) {
-        NSString *identity = [NSString stringWithFormat:@"%@ %@ %@", view.accessibilityIdentifier ?: @"", view.accessibilityLabel ?: @"", NSStringFromClass(view.class)];
-        for (NSString *name in @[@"repeat", @"shuffle", @"loop"])
-            if ([identity rangeOfString:name options:NSCaseInsensitiveSearch].location != NSNotFound) { removeTransportExtra(view); break; }
-    });
-}
 static void logMissing(NSString *what) {
     static NSMutableSet<NSString *> *logged;
     if (!logged) logged = [NSMutableSet set];
@@ -131,7 +104,7 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
 
 #pragma mark - shuffle and repeat
 
-// Each switched on under Hide on the player (SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat), read at launch. By
+// Each switched off under On the player (SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat), read at launch. By
 // alpha in their slots (with both gone, previous and next spread over them: spreadControls): the row is Spotify's
 // stack of five, and setting `hidden` in an Encore stack crashes. Kept by SGRSuppress, since Spotify's state render
 // sets a button's alpha back to 1 when shuffle or repeat changes.
@@ -171,20 +144,102 @@ static void suppressButton(UIView *button) {
     %init(SGRPlayerButtonArrival, SGRPlayerButton = button.class);
 }
 
-// Spotify's expanded-player tree can put these action elements beside the transport stack rather than
-// in its first/last arranged slots. Resolve each by its player-scoped identifier so the arrival hook
-// stays attached when Spotify replaces a control after a track or layout change.
-static void hideShuffleAndRepeat(UIView *host) {
+// Issue #162: with both gone, previous and next spread out over the room the two left, the way the Music app sets
+// its three controls: 106 points either side of play, which stays in the middle, or as near as a narrow row allows. It is
+// Spotify's stack of five, so they move by a translation of the arranged view that holds each, as the footer's
+// glyphs do (SGRPlayerTranslateArranged): a transform survives the stack laying them out again, and the holder
+// takes its touches along. With only one of the two gone they stay in their slots, so play stays centered between
+// them. The spread follows the switches and the row's shape, not the buttons in it at that moment: Spotify swaps
+// repeat for a new one after the controls lay out (SGRPlayerButtonArrival), and a pass that missed the button would
+// put previous and next back with no later pass to spread them again. A row of another shape (a podcast's) gets
+// its holders back where the stack puts them.
+static const CGFloat kReach = 106;
+static char kQuietKey, kMovedKey;
+// The ends of the row shuffle and repeat were last found in.
+static __weak UIView *sg_shuffleSlot;
+static __weak UIView *sg_repeatSlot;
+
+// Whether `slot`, an end of the row, is the hidden button's: it holds the button now, or it is the one the button
+// was last found in, for the moment Spotify has taken the button out and not yet put the new one in.
+static BOOL hiddenSlot(UIView *slot, UIView *button, UIView *__weak *remembered) {
+    if (!slot) return NO;
+    if (button) *remembered = slot;
+    return slot == *remembered;
+}
+
+// Marked, so a row that stops spreading puts back only the holders moved here.
+static void moveHolder(UIView *holder, UIView *row, CGFloat x) {
+    SGRPlayerTranslateArranged(holder, holder, CGPointMake(CGRectGetMidX(holder.bounds), CGRectGetMidY(holder.bounds)), row, x);
+    if (!objc_getAssociatedObject(holder, &kMovedKey)) objc_setAssociatedObject(holder, &kMovedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// The holder of a hidden button stays where the stack put it and stops taking touches, or one over the moved
+// next (the last of the row is on top) would keep them from it. Given its touches back once the row no longer
+// spreads, since Spotify may reuse it for another button (a podcast's).
+static void quietHolder(UIView *holder, BOOL quiet) {
+    BOOL quieted = objc_getAssociatedObject(holder, &kQuietKey) != nil;
+    if (quiet == quieted) return;
+    holder.userInteractionEnabled = !quiet;
+    objc_setAssociatedObject(holder, &kQuietKey, quiet ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// With both switched on. `arranged` is the row's arranged views, `shuffle` and `repeat` the buttons found in its ends
+// this pass, if any.
+static void spreadControls(UIView *host, UIStackView *row, NSArray<UIView *> *arranged, UIView *shuffle, UIView *repeat) {
+    // Five holders: shuffle's and repeat's at the ends, play's in the middle, previous's and next's either side of it,
+    // in either order (a right-to-left layout). The three were found this pass already, for their glyphs.
+    UIView *before = nil, *after = nil;
+    BOOL apart = NO;
+    if (arranged.count == 5 && hiddenSlot(arranged[0], shuffle, &sg_shuffleSlot) && hiddenSlot(arranged[4], repeat, &sg_repeatSlot)) {
+        UIView *previous = SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey);
+        UIView *next = SGRFindByIdentifier(host, @"SPTNowPlayingNextTrackButton", &kNextKey);
+        UIView *play = SGRFindByIdentifier(host, @"SPTNowPlayingPlayButton", &kPlayKey);
+        BOOL inOrder = [previous isDescendantOfView:arranged[1]];
+        before = arranged[inOrder ? 1 : 3];
+        after = arranged[inOrder ? 3 : 1];
+        apart = previous && next && [play isDescendantOfView:arranged[2]] && [previous isDescendantOfView:before] && [next isDescendantOfView:after];
+    }
+    if (!apart) {
+        for (UIView *holder in arranged) {
+            if (objc_getAssociatedObject(holder, &kMovedKey)) {
+                holder.transform = CGAffineTransformIdentity;
+                objc_setAssociatedObject(holder, &kMovedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            quietHolder(holder, NO);
+        }
+        return;
+    }
+    UIView *first = arranged[0], *last = arranged[4];
+    // Centers and bounds are where the stack put the holders, untouched by their transforms.
+    CGFloat start = first.center.x - CGRectGetWidth(first.bounds) / 2, end = last.center.x + CGRectGetWidth(last.bounds) / 2;
+    CGFloat middle = arranged[2].center.x, reach = MAX((end - start) / 4, MIN(kReach, (end - start) / 3));
+    // The side previous is on (the right in a right-to-left layout); next goes to the other.
+    CGFloat side = before.center.x < middle ? -1 : 1;
+    moveHolder(before, row, middle + side * reach);
+    moveHolder(after, row, middle - side * reach);
+    quietHolder(first, YES);
+    quietHolder(last, YES);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGLog(@"redesign player: shuffle and repeat hidden, previous and next %.0fpt either side of play", reach); });
+}
+
+// Each is looked for only in its own end of the row, so a row without it (a podcast's) costs a walk of one
+// element, not the unit.
+static void hideShuffleAndRepeat(UIView *host, UIStackView *row) {
     sg_buttonsHost = host;
-    if (sg_hideShuffle) suppressButton(SGRFindByIdentifier(host, kShuffleID, &kShuffleKey));
-    if (sg_hideRepeat) suppressButton(SGRFindByIdentifier(host, kRepeatID, &kRepeatKey));
+    NSArray<UIView *> *arranged = row.arrangedSubviews;
+    UIView *shuffle = sg_hideShuffle ? SGRFindByIdentifier(arranged.firstObject, kShuffleID, &kShuffleKey) : nil;
+    UIView *repeat = sg_hideRepeat ? SGRFindByIdentifier(arranged.lastObject, kRepeatID, &kRepeatKey) : nil;
+    suppressButton(shuffle);
+    suppressButton(repeat);
+    if (sg_hideShuffle && sg_hideRepeat) spreadControls(host, row, arranged, shuffle, repeat);
 }
 
 #pragma mark - play
 
 static BOOL spinnerShowing(UIButton *button) {
     for (UIView *sub in button.subviews) {
-        if (!sub.hidden && sub.alpha > 0.01 && [NSStringFromClass(sub.class) containsString:@"SpinnerView"]) return YES;
+        if (!sub.hidden && sub.alpha > 0.01 && SGClassNamed(sub.class, @"SpinnerView")) return YES;
     }
     return NO;
 }
@@ -271,10 +326,10 @@ void SGRPlayerPlayGlyphIn(UIView *host) {
     UIStackView *row = (UIStackView *)SGFindRemembered(host, &kRowKey, ^BOOL(UIView *v) { return SGIsRow(v); });
     [row layoutIfNeeded];
     skipGlyph(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey, @"backward.fill");
+    SGRInstallRestart(host, SGRFindByIdentifier(host, @"SPTNowPlayingPreviousTrackButton", &kPreviousKey));
     skipGlyph(host, @"SPTNowPlayingNextTrackButton", &kNextKey, @"forward.fill");
     SGRPlayerPlayGlyphIn(host);
-    hideShuffleAndRepeat(host);
-    removeExtraControls(host);
+    hideShuffleAndRepeat(host, row);
 }
 %end
 
@@ -286,7 +341,6 @@ void SGRPlayerPlayGlyphIn(UIView *host) {
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     // The first state can land after the controls laid out, which left the disc for want of one.
     if (!sg_playGlyph) [sg_controlsHost setNeedsLayout];
-    removeExtraControls(sg_controlsHost);
     refreshPlayGlyph(YES);
     // Spotify raises its spinner a moment after a state says loading, and drops it a moment after.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSpinnerCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ refreshPlayGlyph(YES); });
@@ -305,7 +359,6 @@ static UILabel *monospaced(UIView *host, NSString *identifier, const void *findK
         return nil;
     }
     SGRMonospacedDigits(label);
-    if (SGHidden(@"spotifyglass.redesign.musicAppearance")) label.textColor = [UIColor colorWithWhite:1 alpha:0.90];
     return label;
 }
 
@@ -332,7 +385,8 @@ static const NSTimeInterval kSeekLongest = 0.5;
 // The tap is played to the slider as a short drag, so Spotify's unit seeks the way it does at the end of one.
 // Meanwhile the slider says it is still tracking, until the player's position is this near the place tapped or
 // for this long at most, so the unit does not put the thumb back to the old place first. A drag that did not
-// seek by kSeekCheck is seeked directly.
+// seek by kSeekCheck is seeked directly: the song is then still where it would be without the tap, and anywhere else
+// another seek has the say.
 static const NSInteger kSeekNear = 1500;
 static const NSTimeInterval kSeekHold = 2, kSeekCheck = 1;
 
@@ -354,12 +408,12 @@ CGFloat SGRSeekShareAt(UISlider *slider, CGPoint point) {
     return MIN(1, MAX(0, (point.x - start) / (end - start)));
 }
 
-// Whether a tap at `point` in the duration unit's view seeks.
 BOOL SGRSeekTapLands(UIView *unit, UISlider *slider, CGPoint point) {
     // The AI DJ's unit keeps a slider in a hidden element on a live stream: nothing to seek there.
     if (!slider.window || !slider.enabled || ![slider isDescendantOfView:unit] || !SGShownUnder(slider, unit) || !CGRectContainsPoint(unit.bounds, point)) return NO;
     CGRect bar = [unit convertRect:slider.bounds fromView:slider];
     if (point.x < CGRectGetMinX(bar) - kSeekReach || point.x > CGRectGetMaxX(bar) + kSeekReach) return NO;
+    if (SGRChipAt(unit, point)) return NO;
     CGRect bounds = slider.bounds;
     CGRect thumb = [slider thumbRectForBounds:bounds trackRect:[slider trackRectForBounds:bounds] value:slider.value];
     if (CGRectContainsPoint(CGRectInset([unit convertRect:thumb fromView:slider], -kThumbSlop, -kThumbSlop), point)) return NO;
@@ -368,6 +422,11 @@ BOOL SGRSeekTapLands(UIView *unit, UISlider *slider, CGPoint point) {
         if ([time isKindOfClass:UIView.class] && !time.hidden && CGRectContainsPoint([unit convertRect:time.bounds fromView:time], point)) return NO;
     }
     return YES;
+}
+
+void SGRSeekTapForget(void) {
+    sg_seekTarget = -1;
+    sg_seekHeldUntil = 0;
 }
 
 static BOOL seekHeld(void) {
@@ -403,12 +462,27 @@ static void seekTo(UISlider *slider, CGFloat share) {
     sg_seekSlider = slider;
     sg_seekTarget = ms;
     sg_seekHeldUntil = CACurrentMediaTime() + kSeekHold;
+    NSString *track = SGURIString(state.track.URI);
+    NSInteger before = SGKaraokePositionMs();
+    CFTimeInterval tapped = CACurrentMediaTime();
     [slider sendActionsForControlEvents:UIControlEventTouchDown];
     [slider sendActionsForControlEvents:UIControlEventValueChanged];
     [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSeekCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (sg_seekTarget != ms) return;
+        // The song ended or was skipped meanwhile: the place tapped is the last one's.
+        if (![SGURIString(SGPlayerState().track.URI) isEqualToString:track]) {
+            sg_seekHeldUntil = 0;
+            return;
+        }
         NSInteger at = SGKaraokePositionMs();
-        if (sg_seekTarget != ms || at < 0 || labs(at - ms) < kSeekNear) return;
+        // Faster than 1x, a seek that landed has moved further on by now, and so has a song that did not move to it.
+        double faster = MAX(1, SGPlayerSpeed());
+        if (at < 0 || labs(at - ms) < kSeekNear * faster) return;
+        if (before >= 0 && (at < before - kSeekNear / 2 || at > before + ((CACurrentMediaTime() - tapped) * 1000 + kSeekNear) * faster)) {
+            sg_seekHeldUntil = 0;
+            return;
+        }
         SGLog(@"redesign player: the played drag did not seek (at %ld ms, not %ld), seeking directly", (long)at, (long)ms);
         sg_seekHeldUntil = 0;
         SGKaraokeSeek(ms);
@@ -466,7 +540,7 @@ static void watchSlider(UIView *host) {
         tap = [[SGRSeekTap alloc] initWithTarget:nil action:nil];
         [tap addTarget:tap action:@selector(sgr_seek)];
         [host addGestureRecognizer:tap];
-        objc_setAssociatedObject(host, &kSeekTapKey, tap, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(host, &kSeekTapKey, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SGLog(@"redesign player: a tap around the progress bar seeks");
     }
     tap.slider = slider;
@@ -475,7 +549,7 @@ static void watchSlider(UIView *host) {
 %hook _TtCO17NowPlaying_ECMKit11ProgressBar6Slider
 - (void)layoutSubviews {
     %orig;
-    [SGSponsorBlockOverlay attachToSlider:(UIView *)self];
+    [SGSponsorBlockOverlay sliderLaidOut:(UIView *)self];
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -486,6 +560,12 @@ static void watchSlider(UIView *host) {
 - (void)didMoveToWindow {
     %orig;
     if (((UIView *)self).window) [SGSponsorBlockOverlay attachToSlider:(UIView *)self];
+}
+
+// A finger on the bar after a tap: its own seek has the say, so the tap's check lets go.
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    if ((UISlider *)self == sg_seekSlider) SGRSeekTapForget();
+    return %orig;
 }
 
 - (BOOL)isTracking {
@@ -500,7 +580,12 @@ static void durationLaidOut(UIViewController *unit) {
     watchSlider(host);
     UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey);
     monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
-    // Whether Spotify's font has digits of one width shows in the descriptor's feature settings.
+    // Lower, with the chips between them (PlayerChip.h): a transform survives the stack laying them out again.
+    CGAffineTransform drop = CGAffineTransformMakeTranslation(0, SGRChipRowDrop);
+    UIView *takenTime = SGRFindByIdentifier(host, @"now-playing-time-take-label", &kTakeTimeKey);
+    UIView *remainingTime = SGRFindByIdentifier(host, @"now-playing-time-remaning-label", &kRemainingTimeKey);
+    if (!CGAffineTransformEqualToTransform(takenTime.transform, drop)) takenTime.transform = drop;
+    if (!CGAffineTransformEqualToTransform(remainingTime.transform, drop)) remainingTime.transform = drop;
     if (!taken) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: monospaced times in %@ %.0fpt, features %@", taken.font.fontName, taken.font.pointSize, taken.font.fontDescriptor.fontAttributes[UIFontDescriptorFeatureSettingsAttribute]); });
@@ -513,7 +598,6 @@ static void durationLaidOut(UIViewController *unit) {
 }
 %end
 
-// The DJ unit is another class, hooked only when the build has it (see %ctor).
 %group SGRDJControlsDurationHooks
 %hook SGRDJControlsDurationUnit
 - (void)viewDidLayoutSubviews {
@@ -526,8 +610,8 @@ static void durationLaidOut(UIViewController *unit) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    sg_hideShuffle = SGHidden(SGRKeyPlayerHideShuffle) || SGHidden(@"spotifyglass.redesign.musicAppearance");
-    sg_hideRepeat = SGHidden(SGRKeyPlayerHideRepeat) || SGHidden(@"spotifyglass.redesign.musicAppearance");
+    sg_hideShuffle = SGHidden(SGRKeyPlayerHideShuffle);
+    sg_hideRepeat = SGHidden(SGRKeyPlayerHideRepeat);
     Class djDuration = SGRDJClass(@"DJMDurationElementsUnit");
     if (djDuration) { %init(SGRDJControlsDurationHooks, SGRDJControlsDurationUnit = djDuration); }
     sg_controlsWatcher = [SGRPlayerControlsWatcher new];

@@ -8,29 +8,31 @@
 // The field goes on top of the plane's own subviews, so Spotify's gradients are covered rather than
 // fought over, and nothing depends on a repaint hook.
 //
-// With Moving background on (SGRKeyPlayerMotion, the default) the field is the Kit's moving field of the
-// artwork's colors (SGRFlow.h) rather than the still blurred artwork; a paused song holds it still.
-//
-// The picture comes from the Kit's verified metadata-keyed fetch (SGRBridges.h, issue #58), including
-// a local file's selected cover. Screen bitmaps are not promoted to current artwork based on position
-// alone: Spotify can preload another track's bitmap before its state catches up. Until the verified
-// picture arrives, the field takes the color
+// The picture comes from the Kit's now playing artwork, keyed on the picture the playing track names
+// (SGRBridges.h, issue #58): the Kit's own fetch of it, the now playing bar's 40pt cover, published by
+// the Kit, and the player's own 354pt cover, published here from the cell in the middle of the
+// sideways list of covers (AccessibleCollectionView, 01.txt:28, one CoverArtCellImpl per queued track,
+// the ones out of view hidden). Until the first picture has been read the field takes the color
 // Spotify already has for the player, from -[NPVBackgroundViewController
 // backgroundViewModel:didChangeColor:playerState:] (objc-methods.txt:57949).
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
+#import "Redesigned/Theme/PlayerSkin.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
-#import "Shared/AutoMix/StreamingAutoDJ.h"
 
 // Past the plane's edges: above for the pull that dismisses the player, below for the bounce at the end
 // of the cards.
 static const UIEdgeInsets kBleed = {200, 0, 600, 0};
 // A cover this narrow is a placeholder glyph or the bar's, not the player's.
-static char kFieldKey;
+static const CGFloat kCoverMinWidth = 200;
+
+static char kFieldKey, kCoverImageKey;
 static __weak SGRArtworkField *sg_field;
-static NSString *sg_handoffIncomingURI;
+static __weak UIScrollView *sg_coverList;
+static __weak UIImage *sg_lastCover;
+static NSString *sg_lastCoverURI;
 // Spotify's color for the player, which can arrive before the plane has laid out once.
 static UIColor *sg_spotifyColor;
 
@@ -49,9 +51,9 @@ NSArray<NSString *> *SGRPlayerBackgroundNames(void) {
 
 // A paused song holds the colors still, the way it rests the cover (PlayerArtwork.x), and so does what lies over
 // the field: an animated artwork's clip, which covers it (PlayerMotion.x), or the Visualizer's hills, which are
-// the one thing moving.
+// the one thing moving, or a player style (Theme/PlayerSkin.h).
 static BOOL fieldHeld(void) {
-    return SGPlayerState().isPaused || SGRPlayerMotionShowing() || SGRPlayerVisualiserShowing();
+    return SGPlayerState().isPaused || SGRPlayerMotionShowing() || SGRPlayerVisualiserShowing() || SGRPlayerSkinShowing();
 }
 
 void SGRPlayerHoldField(void) {
@@ -81,32 +83,28 @@ static void followCover(UIImage *image, NSString *identity) {
 }
 
 static void showArtwork(SGRArtworkField *field, BOOL animated) {
-    NSString *identity = nil, *uri = nil;
-    NSString *currentURI = SGURIString(SGPlayerState().track.URI);
-    UIImage *image = SGRVerifiedArtworkForTrack(currentURI);
-    if (image) SGRNowPlayingArtwork(&uri, &identity);
-    NSString *held = SGAutoDJPlayerHeldOutgoingURI();
-    if (held.length) {
-        if (image && [uri isEqualToString:currentURI] && ![currentURI isEqualToString:held]) [field prepareArtwork:image];
-        return;
-    }
-    if (field && image && [uri isEqualToString:currentURI]) {
-        [field setArtwork:image identity:identity animated:animated];
-        if ([sg_handoffIncomingURI isEqualToString:currentURI]) sg_handoffIncomingURI = nil;
-    } else if (field && [sg_handoffIncomingURI isEqualToString:currentURI]) {
-        [field showArtworkPlaceholderWithColor:sg_spotifyColor animated:animated];
-        sg_handoffIncomingURI = nil;
-    }
+    NSString *identity = nil;
+    UIImage *image = SGRNowPlayingArtwork(NULL, &identity);
+    if (field && image) [field setArtwork:image identity:identity animated:animated];
     followCover(image, identity);
 }
 
 // Fluid, Animated and the Visualizer are all the Fluid field. Black is set last: leaving it reads the artwork again
 // for the flags set before it.
 void SGRPlayerFieldSetBackground(SGRArtworkField *field, SGRPlayerBackgroundKind background) {
-    field.flows = background == SGRPlayerBackgroundColours;
-    field.fluid = background >= SGRPlayerBackgroundFluid && background < SGRPlayerBackgroundBlack;
+    if (!field) return;
+    BOOL black = background >= SGRPlayerBackgroundBlack;
+    if (black) field.solidBlack = YES;
+    if (background == SGRPlayerBackgroundColours) {
+        field.flows = YES;
+    } else if (background >= SGRPlayerBackgroundFluid && background < SGRPlayerBackgroundBlack) {
+        field.fluid = YES;
+    } else {
+        field.flows = NO;
+        field.fluid = NO;
+    }
     field.photo = background == SGRPlayerBackgroundPhoto ? SGRPlayerPhoto() : nil;
-    field.solidBlack = background >= SGRPlayerBackgroundBlack;
+    if (!black) field.solidBlack = NO;
 }
 
 void SGRPlayerFieldApplyBackground(void) {
@@ -125,13 +123,6 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     objc_setAssociatedObject(plane, &kFieldKey, field, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     sg_field = field;
     [field setProvisionalColor:sg_spotifyColor];
-    // A field can be created after an earlier prefetch-ready notification. Replaying the prepared
-    // pair here prepares its palette against this field without changing the visible background.
-    SPTPlayerTrack *prepared = SGAutoDJPlayerPreparedIncomingTrack();
-    if (prepared) {
-        sg_handoffIncomingURI = SGURIString(prepared.URI);
-        SGRPrefetchArtworkForTrack(prepared);
-    }
     // Made while the player is about to open: whatever is read lands in the first frames of the
     // animation, where a crossfade would only add work.
     showArtwork(field, NO);
@@ -161,9 +152,47 @@ static SGRArtworkField *fieldIn(UIView *plane) {
     sg_spotifyColor = color;
     UIView *plane = ((UIViewController *)self).viewIfLoaded;
     SGRArtworkField *field = plane ? objc_getAssociatedObject(plane, &kFieldKey) : nil;
-    if (!SGAutoDJPlayerHeldOutgoingURI().length && !SGAutoDJPlayerPreparedIncomingTrack() &&
-        ![sg_handoffIncomingURI isEqualToString:SGURIString(SGPlayerState().track.URI)])
-        [field setProvisionalColor:color];
+    [field setProvisionalColor:color];
+}
+%end
+
+#pragma mark - the player's own cover
+
+// The picture of the cell under the middle of the list once it has settled: mid swipe the middle is
+// between two tracks.
+static UIImage *settledCover(UIScrollView *list) {
+    if (!list.window || list.isDragging || list.isDecelerating) return nil;
+    CGFloat middle = CGRectGetMidX(list.bounds);
+    for (UIView *cell in list.subviews) {
+        if (cell.hidden || ![cell isKindOfClass:UICollectionViewCell.class] || fabs(CGRectGetMidX(cell.frame) - middle) > 1) continue;
+        UIView *holder = SGRFindByIdentifier(cell, @"Encore.ImageView", &kCoverImageKey);
+        if (holder.bounds.size.width < kCoverMinWidth) return nil;
+        for (UIView *sub in holder.subviews) {
+            UIImageView *image = (UIImageView *)sub;
+            if ([sub isKindOfClass:UIImageView.class] && image.image && image.alpha > 0) return image.image;
+        }
+        return nil;
+    }
+    return nil;
+}
+
+static void publishCover(void) {
+    UIImage *cover = settledCover(sg_coverList);
+    if (!cover) return;
+    NSString *uri = SGURIString(SGPlayerState().track.URI);
+    if (!uri || (cover == sg_lastCover && [uri isEqualToString:sg_lastCoverURI])) return;
+    sg_lastCover = cover;
+    sg_lastCoverURI = uri;
+    SGRSetNowPlayingArtwork(cover, uri, SGRArtworkQualityHigh);
+    static NSUInteger logged;
+    if (logged++ < 3) SGLog(@"redesign player: cover %.0fx%.0f published for %@", cover.size.width, cover.size.height, uri);
+}
+
+%hook _TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView
+- (void)layoutSubviews {
+    %orig;
+    sg_coverList = (UIScrollView *)self;
+    publishCover();
 }
 %end
 
@@ -196,7 +225,8 @@ static char kTrackMetadataKey;
 }
 %end
 
-// Start deriving an incoming background while AutoDJ holds the outgoing one.
+// A cover that loads after the track changed sets an image and lays nothing out, so the list is looked
+// at again a few times while it comes in, as the Kit does for the bar.
 @interface SGRPlayerCoverWatcher : NSObject <SGPlayerStateObserver>
 @end
 
@@ -209,9 +239,9 @@ static char kTrackMetadataKey;
     NSString *track = SGURIString(state.track.URI);
     if (!track || [track isEqualToString:_track]) return;
     _track = track;
-    // Start deriving the incoming background while the outgoing field is held.
-    if (SGAutoDJPlayerHeldOutgoingURI().length || [sg_handoffIncomingURI isEqualToString:track])
-        showArtwork(sg_field, NO);
+    for (NSNumber *delay in @[@0.3, @1, @2.5]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ publishCover(); });
+    }
 }
 
 @end
@@ -241,31 +271,13 @@ static SGRPlayerCoverWatcher *sg_coverWatcher;
     SGRedesignForceFlags(@"player", flags);
     if (!SGRedesignedUI()) return;
     %init;
-    [NSNotificationCenter.defaultCenter addObserverForName:SGAutoDJPlayerMixPresentationDidChangeNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-        SPTPlayerTrack *prepared = SGAutoDJPlayerPreparedIncomingTrack();
-        if (prepared) {
-            sg_handoffIncomingURI = SGURIString(prepared.URI);
-            SGRPrefetchArtworkForTrack(prepared);
-        } else if (SGAutoDJPlayerMixPresentationState() == 0) {
-            SGRPrefetchArtworkForTrack(nil);
-            if (![SGURIString(SGPlayerState().track.URI) isEqualToString:sg_handoffIncomingURI])
-                sg_handoffIncomingURI = nil;
-        }
-        showArtwork(sg_field, YES);
-    }];
     sg_coverWatcher = [SGRPlayerCoverWatcher new];
     SGAddPlayerStateObserver(sg_coverWatcher);
     [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         showArtwork(sg_field, YES);
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRPreparedArtworkDidBecomeAvailableNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        NSString *uri = note.userInfo[@"trackURI"];
-        SPTPlayerTrack *prepared = SGAutoDJPlayerPreparedIncomingTrack();
-        if (prepared && [SGURIString(prepared.URI) isEqualToString:uri]) {
-            sg_handoffIncomingURI = uri;
-            [sg_field prepareArtwork:note.userInfo[@"image"]];
-        }
-    }];
-    SGRequireClasses(@[@"_TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController"]);
+    SGRequireClasses(@[
+        @"_TtC21NowPlaying_ScrollImpl27NPVBackgroundViewController",
+        @"_TtC35NowPlaying_ContentLayerPlatformImpl24AccessibleCollectionView",
+    ]);
 }

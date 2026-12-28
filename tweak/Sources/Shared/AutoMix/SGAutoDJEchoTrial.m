@@ -275,6 +275,7 @@ static void sgStopAndSave(int reason){
     if(SGPlayerSourceWetProcessorReaders()!=0){
         if(!gQuiescencePoll){
             gQuiescencePoll=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+            // repeats: the audio callback cannot notify a waiting consumer; ends on quiescence
             dispatch_source_set_timer(gQuiescencePoll,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),
                 NSEC_PER_MSEC,NSEC_PER_MSEC/2);
             dispatch_source_set_event_handler(gQuiescencePoll,^{
@@ -308,6 +309,7 @@ static void sgStopAndSave(int reason){
         gLastResult=nil;
         if(!gQuiescencePoll){
             gQuiescencePoll=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+            // repeats: the audio callback cannot notify a waiting consumer; ends on quiescence
             dispatch_source_set_timer(gQuiescencePoll,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),
                 NSEC_PER_MSEC,NSEC_PER_MSEC/2);
             dispatch_source_set_event_handler(gQuiescencePoll,^{
@@ -470,6 +472,7 @@ static void sgStart(NSDictionary *params,NSString **error){
         sgStopAndSave(atomic_load(&gTrial.cancelReason));if(error)*error=@"route or session changed before trial activation";return;
     }
     gPoll=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+    // repeats: samples arrive without control-thread notifications; ends when the trial is stopped
     dispatch_source_set_timer(gPoll,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_MSEC*100, NSEC_PER_MSEC*15);
     dispatch_source_set_event_handler(gPoll,^{sgPollTick();});dispatch_resume(gPoll);
 }

@@ -2,7 +2,7 @@
 #import "Shared/AdBlock/AdBlock.h"
 
 %ctor {
-    if (!NO) return;
+    if (!SGCoviSpoofPremiumEnabled()) return;
 
     SGRegisterFlagForcer(NO, ^id(NSString *key) {
         if ([key isEqualToString:@"ios-songdna-featureproperties.is_song_dna_enabled"] ||

@@ -30,3 +30,15 @@ static inline BOOL SGAutoDJRecommendationContinuationMatches(NSString *context, 
         (verifiedSeed && SGAutoDJAutoplayStationMatchesContext(nextOrigin, seedTrack));
     return currentMatches && nextMatches;
 }
+
+// Carry the two verified station origins through the final context replay.
+// A track request has no station payload. Albums and playlists require the
+// matching pair of origins from the ordered queue and the held provider rows.
+static inline BOOL SGAutoDJReplayOriginMatches(NSString *context, NSDictionary *station) {
+    if (!station) return SGAutoDJContextKindForURI(context)==SGAutoDJContextTrack;
+    if (![station isKindOfClass:NSDictionary.class] || ![station[@"current"] isKindOfClass:NSString.class] ||
+        ![station[@"next"] isKindOfClass:NSString.class] ||
+        (station[@"seed"] && SGAutoDJContextKindForURI(station[@"seed"])!=SGAutoDJContextTrack) ||
+        station.count!=(station[@"seed"] ? 3u : 2u)) return NO;
+    return SGAutoDJRecommendationContinuationMatches(context,station[@"current"],station[@"next"],station[@"seed"]);
+}

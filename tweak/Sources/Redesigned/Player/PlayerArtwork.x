@@ -1,6 +1,6 @@
 // Player redesign: the cover sits on the field with continuous corners and a soft shadow, and shrinks
 // back while playback is paused, the way the Music app's does. Spotify's lyric preview under it, and the cover's size
-// beside it, are Spotify's unless Music appearance is selected, which gives that space back to the cover.
+// beside it, are Spotify's, as its own lyrics setting has them, while the lyrics line is off (PlayerLyricLine.x).
 //
 // Tree (trees/clean/player/01.txt:36-43): CoverArtCellImpl > ... > CoverArtTiltView 354x354 > an
 // ElementView the same size > ImageViewProxy > Encore.ImageView (clips) > UIImageView, with
@@ -15,125 +15,85 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Haptics/Haptics.h"
-#import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SpeedPitch.h"
-#import "Shared/AutoMix/StreamingAutoDJ.h"
 #import "Player.h"
+#import "SGRMixNowGesture.h"
+#import "Shared/AutoMix/StreamingAutoDJ.h"
 
 static const CGFloat kPausedScale = 0.73;
+// The Music app's two springs: a pause has no bounce, and play goes a tenth of the way too far and comes back.
+typedef struct { CGFloat mass, stiffness, damping; } SGRCoverSpring;
+static const SGRCoverSpring kShrink = {1, 132, 23}, kGrow = {2, 300, 28};
+// Its shadow, playing and paused, as drawn.
+typedef struct { CGFloat opacity, radius, drop; } SGRCoverShadow;
+static const SGRCoverShadow kPlayingShadow = {0.45, 24, 12}, kPausedShadow = {0.12, 8, 4};
 // The bar's 40pt cover lives in a tilt view of its own; the player's is 354.
 static const CGFloat kCoverMinWidth = 200;
 
-static char kPlateKey, kTapShieldKey;
+static char kPlateKey;
 static NSHashTable<UIView *> *sg_tilts;
-static BOOL musicArtwork(void);
-static BOOL fillMusicArtworkRoom(UIView *tilt, CGRect *targetInSuperview);
 // The cover of each tilt view once found. A frame Spotify sets on a scaled view becomes its scaled
 // size, leaving bounds that no longer match the tilt view's, so the cover is not looked for by size again.
 static NSMapTable<UIView *, UIView *> *sg_covers;
-// AutoDJ may keep the outgoing cover visible after Spotify starts replacing its image.
-static NSMutableDictionary<NSString *, UIImage *> *sg_artworkByURI;
-static char kAutoDJHoldOverlayKey;
-static char kVerifiedArtworkOverlayKey;
-static NSString *sg_guardedIncomingArtworkURI;
 
-// The field and the cover must show one picture identity. Until Spotify's recycled cell catches up,
-// put the bridge's metadata-verified image over it; a cell bitmap is never used to establish identity.
-static void updateVerifiedArtwork(UIImageView *imageView) {
-    if (!imageView) return;
-    UIImageView *overlay = objc_getAssociatedObject(imageView, &kVerifiedArtworkOverlayKey);
-    NSString *uri = SGURIString(SGPlayerState().track.URI);
-    NSString *heldURI = SGAutoDJPlayerHeldOutgoingURI();
-    UIImage *image = heldURI.length ? sg_artworkByURI[heldURI] : SGRVerifiedArtworkForTrack(uri);
-    if (image) {
-        if (!overlay) {
-            overlay = [[UIImageView alloc] initWithFrame:imageView.bounds];
-            overlay.contentMode = imageView.contentMode;
-            overlay.clipsToBounds = YES;
-            overlay.userInteractionEnabled = NO;
-            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            objc_setAssociatedObject(imageView, &kVerifiedArtworkOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (overlay.superview == imageView && overlay.image && overlay.image != image && !SGRReduceMotion()) {
-            [UIView transitionWithView:overlay duration:SGRCrossfade
-                options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionBeginFromCurrentState
-                animations:^{ overlay.image = image; } completion:nil];
-        } else {
-            overlay.image = image;
-        }
-        overlay.alpha = 1;
-        if (overlay.superview != imageView) [imageView addSubview:overlay];
-        else [imageView bringSubviewToFront:overlay];
-    } else if (overlay.superview == imageView) {
-        [overlay removeFromSuperview];
-    }
-}
-
-#if SG_DRIVER
-static UIImage *displayedArtwork(UIImageView *imageView) {
-    UIImageView *overlay = objc_getAssociatedObject(imageView, &kAutoDJHoldOverlayKey);
-    if (overlay && overlay.superview == imageView && overlay.alpha > 0) return overlay.image;
-    UIImageView *verified = objc_getAssociatedObject(imageView, &kVerifiedArtworkOverlayKey);
-    return verified && verified.superview == imageView ? verified.image : imageView.image;
-}
-
-#endif
-
-static void updateAutoDJHeldArtwork(UIImageView *imageView) {
-    if (!imageView) return;
-    UIImageView *overlay = objc_getAssociatedObject(imageView, &kAutoDJHoldOverlayKey);
-    NSString *heldURI = SGAutoDJPlayerHeldOutgoingURI();
-    UIImage *held = heldURI.length ? sg_artworkByURI[heldURI] : nil;
-    if (held && held != imageView.image) {
-        if (!overlay) {
-            overlay = [[UIImageView alloc] initWithFrame:imageView.bounds];
-            overlay.contentMode = imageView.contentMode;
-            overlay.clipsToBounds = YES;
-            overlay.userInteractionEnabled = NO;
-            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            objc_setAssociatedObject(imageView, &kAutoDJHoldOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        [overlay.layer removeAllAnimations];
-        overlay.image = held;
-        overlay.alpha = 1;
-        if (overlay.superview != imageView) [imageView addSubview:overlay];
-        else [imageView bringSubviewToFront:overlay];
-        return;
-    }
-    if (overlay.superview != imageView || overlay.alpha == 0) return;
-    if (SGRReduceMotion()) [overlay removeFromSuperview];
-    else [UIView animateWithDuration:SGRCrossfade delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
-        overlay.alpha = 0;
-    } completion:^(BOOL finished) {
-        if (finished && overlay.alpha == 0) [overlay removeFromSuperview];
-    }];
-}
-
-static void cacheArtwork(NSString *uri, UIImage *image, BOOL replace) {
-    if (!uri.length || !image || !sg_artworkByURI) return;
-    if (!replace && sg_artworkByURI[uri]) return;
-    sg_artworkByURI[uri] = image;
-    if (sg_artworkByURI.count <= 3) return;
-    NSString *heldURI = SGAutoDJPlayerHeldOutgoingURI();
-    for (NSString *key in sg_artworkByURI.allKeys) {
-        if ([key isEqualToString:uri] || [key isEqualToString:heldURI]) continue;
-        [sg_artworkByURI removeObjectForKey:key];
-        break;
-    }
-}
-
+// The size picked on the Player page or in Customize Player, and the paused shrink of it.
 static CGFloat currentScale(void) {
-    SPTPlayerState *state = SGPlayerState();
-    if (!state.isPaused) return 1;
-    return SGRReduceMotion() ? 1 : kPausedScale;
+    CGFloat size = SGRPlayerCoverSize() / 100.0;
+    return SGPlayerState().isPaused && !SGRReduceMotion() ? size * kPausedScale : size;
 }
 
-// The child of the tilt view the size of the cover.
+static BOOL shrunk(void) {
+    return SGPlayerState().isPaused && !SGRReduceMotion();
+}
+
+// `scale` is what the plate is drawn at. With a spring the shadow follows it: a layer's shadow takes no part in UIView's
+// animations.
+static void shade(SGRShadowPlate *plate, CGFloat scale, const SGRCoverSpring *spring) {
+    CALayer *layer = plate.layer, *seen = layer.presentationLayer ?: layer;
+    SGRCoverShadow to = shrunk() ? kPausedShadow : kPlayingShadow;
+    CGFloat radius = to.radius / scale;
+    CGSize offset = CGSizeMake(0, to.drop / scale);
+    if (fabs(layer.shadowOpacity - to.opacity) < 0.001 && fabs(layer.shadowRadius - radius) < 0.01 && fabs(layer.shadowOffset.height - offset.height) < 0.01) return;
+    NSDictionary<NSString *, id> *from = @{@"shadowOpacity": @(seen.shadowOpacity), @"shadowRadius": @(seen.shadowRadius), @"shadowOffset": @(seen.shadowOffset)};
+    layer.shadowOpacity = to.opacity;
+    layer.shadowRadius = radius;
+    layer.shadowOffset = offset;
+    for (NSString *key in from) {
+        [layer removeAnimationForKey:key];
+        if (!spring) continue;
+        CASpringAnimation *follow = [CASpringAnimation animationWithKeyPath:key];
+        follow.mass = spring->mass;
+        follow.stiffness = spring->stiffness;
+        follow.damping = spring->damping;
+        follow.duration = follow.settlingDuration;
+        follow.fromValue = from[key];
+        [layer addAnimation:follow forKey:key];
+    }
+}
+
+void SGRPlayerShadeCover(SGRShadowPlate *plate) {
+    shade(plate, 1, NULL);
+}
+
+static BOOL isImageProxy(UIView *view) {
+    static Class proxyClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ proxyClass = NSClassFromString(@"_TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy"); });
+    return [view isKindOfClass:proxyClass];
+}
+
+// By its picture as well as its size: with large text there is no room for Spotify's lyric preview under a whole cover, and
+// the cover is smaller than its tilt view from the first pass on, even with the preview hidden.
+static BOOL isCover(UIView *view, UIView *tilt) {
+    if ([view isKindOfClass:SGRShadowPlate.class]) return NO;
+    return CGSizeEqualToSize(view.bounds.size, tilt.bounds.size) || isImageProxy(view.subviews.firstObject);
+}
+
 static UIView *coverIn(UIView *tilt) {
     UIView *cover = [sg_covers objectForKey:tilt];
     if (cover.superview == tilt) return cover;
     for (UIView *sub in tilt.subviews) {
-        if (![sub isKindOfClass:SGRShadowPlate.class] && CGSizeEqualToSize(sub.bounds.size, tilt.bounds.size)) {
+        if (isCover(sub, tilt)) {
             [sg_covers setObject:sub forKey:tilt];
             return sub;
         }
@@ -150,30 +110,25 @@ static BOOL inCoverCell(UIView *tilt) {
     return NO;
 }
 
-static void scaleCover(UIView *tilt, CGFloat scale, CGRect targetInSuperview) {
+// Spotify's picture has corners of about 4 pt in its own pixels, which a square cover crops away.
+static const CGFloat kSquareCrop = 1.01;
+
+static void roundCover(UIView *cover, SGRShadowPlate *plate) {
+    CGFloat radius = SGRPlayerCoverRadius();
+    if (cover.layer.cornerRadius != radius) cover.layer.cornerRadius = radius;
+    if (plate.cornerRadius != radius) plate.cornerRadius = radius;
+    CATransform3D crop = radius == 0 ? CATransform3DMakeScale(kSquareCrop, kSquareCrop, 1) : CATransform3DIdentity;
+    if (!CATransform3DEqualToTransform(cover.layer.sublayerTransform, crop)) cover.layer.sublayerTransform = crop;
+}
+
+static void scaleCover(UIView *tilt, CGFloat scale, const SGRCoverSpring *spring) {
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
-    CGAffineTransform transform;
-    if (!CGRectIsNull(targetInSuperview) && tilt.superview
-        && isfinite(targetInSuperview.origin.x) && isfinite(targetInSuperview.origin.y)
-        && isfinite(targetInSuperview.size.width) && isfinite(targetInSuperview.size.height)
-        && targetInSuperview.size.width > 0 && targetInSuperview.size.height > 0
-        && cover.bounds.size.width > 0 && cover.bounds.size.height > 0) {
-        CGRect target = [tilt convertRect:targetInSuperview fromView:tilt.superview];
-        CGFloat sx = target.size.width / cover.bounds.size.width * scale;
-        CGFloat sy = target.size.height / cover.bounds.size.height * scale;
-        CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
-        CGFloat tx = targetCenter.x - cover.center.x, ty = targetCenter.y - cover.center.y;
-        if (isfinite(sx) && isfinite(sy) && isfinite(tx) && isfinite(ty) && sx > 0 && sy > 0)
-            transform = CGAffineTransformMake(sx, 0, 0, sy, tx, ty);
-        else
-            transform = CGAffineTransformMakeScale(scale, scale);
-    } else {
-        transform = CGAffineTransformMakeScale(scale, scale);
-    }
-    if (!CGAffineTransformEqualToTransform(cover.transform, transform)) cover.transform = transform;
-    if (!CGAffineTransformEqualToTransform(plate.transform, transform)) plate.transform = transform;
+    CGAffineTransform transform = CGAffineTransformMakeScale(scale, scale);
+    cover.transform = transform;
+    plate.transform = transform;
+    shade(plate, scale, spring);
 }
 
 #pragma mark - where the cover is
@@ -181,221 +136,27 @@ static void scaleCover(UIView *tilt, CGFloat scale, CGRect targetInSuperview) {
 // The tilt view of the cover on screen: the queue is a cover per cell and the cells out of view are
 // kept hidden (player/02.txt:521), so the one showing is the one in a window with nothing hidden over it. On the first
 // open the cells off to the side are not hidden yet, so it must also sit across the screen, not a page off it.
+static BOOL tiltIsShowing(UIView *tilt) {
+    UIWindow *window = tilt.window;
+    if (!window) return NO;
+    if (!SGShownUnder(tilt, nil)) return NO;
+    CGFloat middle = CGRectGetMidX([tilt convertRect:tilt.bounds toView:nil]);
+    return middle >= 0 && middle <= CGRectGetWidth(window.bounds);
+}
+
 static UIView *showingTilt(void) {
+    static __weak UIView *sg_lastTilt;
+    UIView *last = sg_lastTilt;
+    if (last && [sg_tilts containsObject:last] && tiltIsShowing(last)) return last;
     for (UIView *tilt in sg_tilts) {
-        UIWindow *window = tilt.window;
-        if (!window) continue;
-        if (!SGShownUnder(tilt, nil)) continue;
-        CGFloat middle = CGRectGetMidX([tilt convertRect:tilt.bounds toView:nil]);
-        if (middle >= 0 && middle <= CGRectGetWidth(window.bounds)) return tilt;
+        if (tilt == last) continue;
+        if (tiltIsShowing(tilt)) {
+            sg_lastTilt = tilt;
+            return tilt;
+        }
     }
     return nil;
 }
-
-static UIImageView *coverImageView(UIView *cover) {
-    static char coverImageKey;
-    return (UIImageView *)SGFindRemembered(cover, &coverImageKey, ^BOOL(UIView *view) {
-        return [view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image != nil;
-    });
-}
-
-static void updateShowingVerifiedArtwork(void) {
-    UIView *visible = showingTilt();
-    for (UIView *tilt in sg_tilts.allObjects) {
-        UIImageView *imageView = coverImageView(coverIn(tilt));
-        if (!imageView) continue;
-        if (tilt == visible) {
-            updateVerifiedArtwork(imageView);
-        } else {
-            UIImageView *overlay = objc_getAssociatedObject(imageView, &kVerifiedArtworkOverlayKey);
-            if (overlay.superview == imageView) [overlay removeFromSuperview];
-        }
-    }
-}
-
-// Anchor the outgoing picture outside the recycled cells. Native scrolling and
-// early preload of B can then proceed underneath one stationary copy of A.
-static UIImageView *sg_stationaryCover;
-#if SG_DRIVER
-static __weak UIImageView *sg_fadingOutgoingCover;
-#endif
-static NSString *sg_stationaryURI;
-static __weak UIView *sg_hiddenCover, *sg_hiddenPlate;
-static __weak UIView *sg_identityGuardHiddenCover, *sg_identityGuardHiddenPlate;
-static NSString *sg_lastStableCoverURI;
-static UIImage *sg_lastStableCoverImage;
-static __weak UIView *sg_lastStableCoverHost;
-static CGRect sg_lastStableCoverFrame;
-static __weak UIView *sg_hiddenCoverList;
-static CALayer *sg_coverListMask, *sg_previousCoverListMask;
-static void revealCoverList(void) {
-    if (sg_hiddenCoverList.layer.mask == sg_coverListMask)
-        sg_hiddenCoverList.layer.mask = sg_previousCoverListMask;
-    sg_hiddenCoverList = nil;
-    sg_previousCoverListMask = nil;
-}
-static void hideUnverifiedGuardCover(UIView *cover) {
-    if (!cover || cover == sg_hiddenCover) return;
-    if (sg_identityGuardHiddenCover && sg_identityGuardHiddenCover != cover)
-        sg_identityGuardHiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
-    sg_identityGuardHiddenCover = cover;
-    sg_identityGuardHiddenPlate = SGRShadowPlateIn(cover.superview, &kPlateKey);
-    cover.alpha = 0;
-    sg_identityGuardHiddenPlate.alpha = 0;
-}
-static void revealUnverifiedGuardCover(void) {
-    if (sg_identityGuardHiddenCover && sg_identityGuardHiddenCover != sg_hiddenCover)
-        sg_identityGuardHiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
-    if (sg_identityGuardHiddenPlate) sg_identityGuardHiddenPlate.alpha = 1;
-    sg_identityGuardHiddenCover = sg_identityGuardHiddenPlate = nil;
-}
-static void updateStationaryCover(void) {
-    NSString *held = SGAutoDJPlayerHeldOutgoingURI();
-    // Anchor A before Spotify starts painting its upcoming B artwork into the
-    // outgoing cell. The read-only bridge requires the exact accepted pair in
-    // its final cue window; after promotion, HeldOutgoingURI owns the handoff.
-    NSString *lateCue = SGAutoDJPlayerLateCueOutgoingURI();
-    NSString *guardURI = held.length ? held : lateCue;
-    NSString *currentURI = SGURIString(SGPlayerState().track.URI);
-    if (held.length && currentURI.length && ![held isEqualToString:currentURI]) {
-        sg_guardedIncomingArtworkURI = currentURI;
-    } else if (![sg_guardedIncomingArtworkURI isEqualToString:currentURI]) {
-        sg_guardedIncomingArtworkURI = nil;
-    }
-    UIView *tilt = showingTilt(), *cover = coverIn(tilt);
-    UIView *list = SGRPlayerCoverList(), *host = list.superview;
-    // The moving clip is the outgoing artwork during an AutoDJ handoff. A stationary
-    // album-cover snapshot here would obscure it before the synchronized transition.
-    if (!host.window || SGRPlayerLyricsOpen() || SGRPlayerMotionShowing()) {
-        revealUnverifiedGuardCover();
-        revealCoverList();
-        [sg_stationaryCover removeFromSuperview];
-        sg_stationaryCover = nil; sg_stationaryURI = nil;
-        return;
-    }
-    if (guardURI.length) {
-        if ([sg_stationaryURI isEqualToString:guardURI] && sg_stationaryCover.superview == host) {
-            revealUnverifiedGuardCover();
-            return;
-        }
-        UIImage *image = [sg_lastStableCoverURI isEqualToString:guardURI] ? sg_lastStableCoverImage : nil;
-        if (!image) image = sg_artworkByURI[guardURI];
-        if ((!image || sg_lastStableCoverHost.window != host.window) &&
-            [SGURIString(SGPlayerState().track.URI) isEqualToString:guardURI] && cover.window) {
-            if (!image) image = SGRVerifiedArtworkForTrack(guardURI);
-            sg_lastStableCoverHost = host;
-            sg_lastStableCoverFrame = [cover convertRect:cover.bounds toView:host];
-        }
-        if (!image || !host.window) {
-            if (sg_stationaryCover) {
-                [sg_stationaryCover removeFromSuperview];
-                sg_stationaryCover = nil;
-                sg_stationaryURI = nil;
-                revealCoverList();
-            }
-            hideUnverifiedGuardCover(cover);
-            return;
-        }
-        [sg_stationaryCover removeFromSuperview];
-        CGRect bounds = sg_lastStableCoverHost.window == host.window
-            ? [sg_lastStableCoverHost convertRect:sg_lastStableCoverFrame toView:host]
-            : [cover convertRect:cover.bounds toView:host];
-        sg_stationaryCover = [[UIImageView alloc] initWithFrame:bounds];
-        sg_stationaryCover.clipsToBounds = YES;
-        sg_stationaryCover.layer.cornerRadius = SGRRadiusArtwork;
-        sg_stationaryCover.layer.cornerCurve = kCACornerCurveContinuous;
-        sg_stationaryCover.contentMode = UIViewContentModeScaleAspectFill;
-        sg_stationaryCover.image = image;
-        sg_stationaryURI = [guardURI copy];
-        [host insertSubview:sg_stationaryCover aboveSubview:list];
-        revealCoverList();
-        sg_hiddenCoverList = list;
-        sg_previousCoverListMask = list.layer.mask;
-        sg_coverListMask = [CALayer layer];
-        list.layer.mask = sg_coverListMask;
-        revealUnverifiedGuardCover();
-    } else {
-        // Release A in the same transaction as the title and field, including
-        // when the incoming cell still contains an old or empty bitmap.
-        if (sg_guardedIncomingArtworkURI && !SGRVerifiedArtworkForTrack(currentURI)) {
-            hideUnverifiedGuardCover(cover);
-        } else {
-            sg_guardedIncomingArtworkURI = nil;
-            revealUnverifiedGuardCover();
-        }
-        if (!sg_stationaryCover) return;
-        revealCoverList();
-        UIImageView *outgoing = sg_stationaryCover;
-#if SG_DRIVER
-        sg_fadingOutgoingCover = outgoing;
-#endif
-        sg_stationaryCover = nil; sg_stationaryURI = nil;
-        [UIView animateWithDuration:SGRReduceMotion() ? 0 : SGRCrossfade delay:0
-            options:UIViewAnimationOptionCurveEaseInOut animations:^{ outgoing.alpha = 0; }
-            completion:^(__unused BOOL finished) { [outgoing removeFromSuperview]; }];
-    }
-}
-
-void SGRPlayerArtworkMotionChanged(void) {
-    // Motion state is main-thread-owned. Update synchronously so the AutoDJ
-    // snapshot's cover-list mask is removed before PlayerMotion installs its mask.
-    if (NSThread.isMainThread) updateStationaryCover();
-    else dispatch_async(dispatch_get_main_queue(), ^{ updateStationaryCover(); });
-}
-
-static void observeCoverImage(UIView *tilt, UIView *cover) {
-    static char observedKey;
-    UIImageView *imageView = coverImageView(cover);
-    if (!imageView || objc_getAssociatedObject(imageView, &observedKey)) return;
-    objc_setAssociatedObject(imageView, &observedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UIView *weakTilt = tilt;
-    __block NSString *imageTrack = [SGURIString(SGPlayerState().track.URI) copy];
-    __block UIImage *lastImage = imageView.image;
-    SGRObserveImage(imageView, ^(UIImageView *updated) {
-        UIImage *image = updated.image;
-        if (!image || image == lastImage) return;
-        NSString *uri = SGURIString(SGPlayerState().track.URI);
-        BOOL changed = uri.length && imageTrack.length && ![uri isEqualToString:imageTrack];
-        lastImage = image;
-        if (uri.length) imageTrack = [uri copy];
-        UIView *owningTilt = weakTilt;
-        if (owningTilt && showingTilt() == owningTilt) {
-            updateAutoDJHeldArtwork(updated);
-            updateVerifiedArtwork(updated);
-            updateStationaryCover();
-        }
-        if (!changed || SGAutoDJPlayerHeldOutgoingURI().length || !owningTilt || !updated.window ||
-            showingTilt() != owningTilt || SGRReduceMotion()) return;
-        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = @(updated.layer.opacity * 0.58);
-        fade.toValue = @(updated.layer.opacity);
-        fade.duration = 0.30;
-        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        [updated.layer addAnimation:fade forKey:@"covi-cover-fade"];
-    });
-}
-
-#if SG_DRIVER
-NSDictionary *SGRPlayerMixCoverDiagnostics(void) {
-    UIView *cover = coverIn(showingTilt());
-    if (!cover.window) return @{@"coverVisible":@NO};
-    UIImageView *imageView = coverImageView(cover);
-    static __weak UIImage *previousImage;
-    static NSUInteger imageRevision;
-    UIImage *image = sg_stationaryCover.superview ? sg_stationaryCover.image : displayedArtwork(imageView);
-    if (image && image != previousImage) {
-        previousImage = image;
-        ++imageRevision;
-    }
-    UIImageView *overlay = objc_getAssociatedObject(imageView, &kAutoDJHoldOverlayKey);
-    BOOL coverFade = (sg_fadingOutgoingCover.window && sg_fadingOutgoingCover.layer.animationKeys.count > 0) ||
-        [imageView.layer animationForKey:@"covi-cover-fade"] != nil ||
-        (overlay.superview == imageView && overlay.alpha == 0 && overlay.layer.animationKeys.count != 0);
-    return @{@"coverVisible":@YES, @"coverRevision":@(image ? imageRevision : 0),
-        @"coverIdentity":(image ? [NSString stringWithFormat:@"%p", (__bridge void *)image] : @""),
-        @"coverHeld":@(sg_stationaryCover.superview != nil || (overlay.superview == imageView && overlay.alpha > 0)), @"coverFade":@(coverFade)};
-}
-#endif
 
 UIView *SGRPlayerCoverList(void) {
     for (UIView *v = showingTilt(); v; v = v.superview) {
@@ -409,6 +170,67 @@ CGRect SGRPlayerCoverFrameIn(UIView *host) {
     UIView *cover = coverIn(tilt);
     // The cover's own transform is the paused shrink, which is what the eye sees it at.
     return cover && host ? [host convertRect:cover.bounds fromView:cover] : CGRectNull;
+}
+
+UIImage *SGRPlayerCoverPicture(void) {
+    UIView *cover = coverIn(showingTilt());
+    if (CGRectIsEmpty(cover.bounds)) return nil;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:cover.bounds.size] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [cover.layer renderInContext:context.CGContext];
+    }];
+}
+
+// A single pass-through image over the carousel keeps A visible after Spotify starts
+// replacing its cells with B. It must never cover the lyrics, a motion clip or the player morph.
+static __weak UIImageView *sg_mixCover;
+static void syncMixCover(void) {
+    NSString *held = SGAutoDJPlayerHeldOutgoingURI();
+    UIView *list = held.length ? SGRPlayerCoverList() : nil;
+    UIView *host = list.superview;
+    NSString *uri = nil;
+    UIImage *picture = host.window ? SGRNowPlayingArtwork(&uri, NULL) : nil;
+    CGRect frame = picture ? SGRPlayerCoverFrameIn(host) : CGRectNull;
+    if (!picture || ![uri isEqualToString:held] || CGRectIsEmpty(frame) || SGRPlayerCoverReplaced() ||
+        SGRPlayerLyricsOpen() || SGRPlayerQueueOpen() || SGRPlayerIsTransitioning()) {
+        UIImageView *previous = sg_mixCover;
+        sg_mixCover = nil;
+        if (previous && !held.length && !SGRReduceMotion() && previous.window && !SGRPlayerIsTransitioning()) {
+            [UIView animateWithDuration:SGRCrossfade delay:0 options:UIViewAnimationOptionAllowUserInteraction
+                animations:^{previous.alpha = 0;} completion:^(__unused BOOL done) { [previous removeFromSuperview]; }];
+        } else [previous removeFromSuperview];
+        return;
+    }
+    UIImageView *overlay = sg_mixCover;
+    if (!overlay || overlay.superview != host) {
+        [overlay removeFromSuperview];
+        overlay = [[UIImageView alloc] initWithFrame:frame];
+        overlay.userInteractionEnabled = NO;
+        overlay.isAccessibilityElement = NO;
+        overlay.contentMode = UIViewContentModeScaleAspectFill;
+        overlay.layer.cornerCurve = kCACornerCurveContinuous;
+        overlay.clipsToBounds = YES;
+        [host insertSubview:overlay aboveSubview:list];
+        sg_mixCover = overlay;
+    }
+    overlay.layer.cornerRadius = SGRPlayerCoverRadius() * SGRPlayerCoverScale();
+    if (overlay.image != picture) overlay.image = picture;
+    if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
+}
+
+NSInteger SGRPlayerCoverSize(void) {
+    return MAX(SGRPlayerCoverSizeLeast, MIN(100, SGInt(SGRKeyPlayerCoverSize, 100)));
+}
+
+BOOL SGRPlayerCoverFills(void) {
+    return SGInt(SGRKeyPlayerCoverShape, 0) == 2 && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+}
+
+BOOL SGRPlayerCoverFillsFor(NSString *uri) {
+    return SGRPlayerCoverFills() && ([uri hasPrefix:@"spotify:track:"] || [uri hasPrefix:@"spotify:local:"]);
+}
+
+CGFloat SGRPlayerCoverRadius(void) {
+    return SGInt(SGRKeyPlayerCoverShape, 0) == 1 ? 0 : SGRRadiusArtwork;
 }
 
 CGFloat SGRPlayerCoverScale(void) {
@@ -428,6 +250,8 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
 }
 
 // The cover hidden for a stand-in, so the same one comes back if the list moved on meanwhile.
+static __weak UIView *sg_hiddenCover;
+static __weak UIView *sg_hiddenPlate;
 // Asked for while no cover was laid out yet (the first open): the cover is hidden in the layout pass that makes it,
 // so its first frame on screen is already hidden.
 static BOOL sg_coverKeptHidden;
@@ -452,19 +276,34 @@ void SGRPlayerSetCoverHidden(BOOL hidden) {
 
 static void scaleEveryCover(BOOL animated) {
     CGFloat scale = currentScale();
+    const SGRCoverSpring *spring = shrunk() ? &kShrink : &kGrow;
     NSArray<UIView *> *tilts = sg_tilts.allObjects;
     void (^apply)(void) = ^{
         for (UIView *tilt in tilts) {
-            CGRect target = CGRectNull;
-            BOOL referenceArtwork = SGRPlayerReferenceArtwork(tilt, &target, NO);
-            if (!referenceArtwork && musicArtwork()) referenceArtwork = fillMusicArtworkRoom(tilt, &target);
-            scaleCover(tilt, scale, referenceArtwork ? target : CGRectNull);
+            scaleCover(tilt, scale, animated && !SGRReduceMotion() ? spring : NULL);
             UIView *cover = coverIn(tilt);
             if (cover != sg_hiddenCover) cover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
         }
     };
-    if (animated) SGRAnimate(SGRReduceMotion() ? SGRMotionRespond : SGRMotionLayout, apply, nil);
-    else apply();
+    if (animated && SGRReduceMotion()) {
+        SGRAnimate(SGRMotionRespond, apply, nil);
+    } else if (animated) {
+        UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:spring->mass stiffness:spring->stiffness damping:spring->damping initialVelocity:CGVectorMake(0, 0)];
+        UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:0 timingParameters:timing];
+        [animator addAnimations:apply];
+        [animator startAnimation];
+    } else {
+        apply();
+    }
+}
+
+void SGRPlayerCoverLookChanged(void) {
+    for (UIView *tilt in sg_tilts) {
+        UIView *cover = coverIn(tilt);
+        if (cover) roundCover(cover, SGRShadowPlateIn(tilt, &kPlateKey));
+    }
+    scaleEveryCover(YES);
+    SGRPlayerMotionFollowCover();
 }
 
 #pragma mark - hold to play faster
@@ -480,7 +319,6 @@ static char kHoldKey, kBadgeGlassKey;
 @end
 
 @implementation SGRCoverHold {
-    double _before;
     UIView *_badge;
     UILabel *_badgeLabel;
     BOOL _badgeShown;
@@ -495,15 +333,13 @@ static char kHoldKey, kBadgeGlassKey;
             self.enabled = YES;   // cancels this hold
             return;
         }
-        _before = SGPlayerSpeed();
-        SGSetPlayerSpeed(kHoldSpeed);
+        SGPlayerHoldSpeed(kHoldSpeed);
         SGPlayFeedback(SGFeedbackGrab);
         [self showBadge:YES on:cover];
-        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Playing at 2 times speed");
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, SGL(@"Playing at 2 times speed"));
     } else if (self.state == UIGestureRecognizerStateEnded || self.state == UIGestureRecognizerStateCancelled
                || self.state == UIGestureRecognizerStateFailed) {
-        if (_before > 0) SGSetPlayerSpeed(_before);
-        _before = 0;
+        SGPlayerHoldSpeed(0);
         [self showBadge:NO on:cover];
     }
 }
@@ -539,11 +375,13 @@ static char kHoldKey, kBadgeGlassKey;
         label.alpha = on ? 1 : 0;
     };
     if (shown) {
-        if (badge.superview != cover) {
-            badge.center = CGPointMake(CGRectGetMidX(cover.bounds), 30);
+        // Over the covers' list where a clip or a full width cover has taken their place: the list is masked then.
+        UIView *host = SGRPlayerCoverReplaced() ? SGRPlayerCoverList().superview ?: cover : cover;
+        if (badge.superview != host) {
+            badge.center = [host convertPoint:CGPointMake(CGRectGetMidX(cover.bounds), 30) fromView:cover];
             state(NO);
             badge.transform = SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.9, 0.9);
-            [cover addSubview:badge];
+            [host addSubview:badge];
         }
         // A fade alone under Reduce Motion, where the Kit's spring would be no animation at all.
         SGRAnimate(SGRReduceMotion() ? SGRMotionFade : SGRMotionPress, ^{
@@ -568,149 +406,54 @@ static void watchHold(UIView *tilt) {
     objc_setAssociatedObject(tilt, &kHoldKey, hold, OBJC_ASSOCIATION_ASSIGN);
 }
 
-// Music uses its full-screen lyrics view rather than an inline preview under the cover.
-// Keep a separate redesigned implementation, using the already observed native preview class.
-static BOOL musicArtwork(void) { return SGHidden(@"spotifyglass.redesign.musicAppearance"); }
-
-%hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
-- (void)setHidden:(BOOL)hidden {
-    %orig(SGEnabled(SGHideLyricsInline) ? YES : hidden);
-}
-- (void)didMoveToWindow {
-    %orig;
-    if (SGEnabled(SGHideLyricsInline)) ((UIView *)self).hidden = YES;
-}
-- (CGSize)intrinsicContentSize {
-    return SGEnabled(SGHideLyricsInline) ? CGSizeZero : %orig;
-}
-- (CGSize)sizeThatFits:(CGSize)size {
-    return SGEnabled(SGHideLyricsInline) ? CGSizeZero : %orig;
-}
-- (void)setFrame:(CGRect)frame {
-    if (SGEnabled(SGHideLyricsInline)) frame.size = CGSizeZero;
-    %orig(frame);
-}
-%end
-
-static BOOL hidesLyricsInPlayer(UIView *view) {
-    if (!SGEnabled(SGHideLyricsInline)) return NO;
-    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
-        if (SGClassNamed(ancestor.class, @"SPTNowPlayingView") ||
-            SGClassNamed(ancestor.class, @"CoverArtCellImpl")) return YES;
-    }
-    return NO;
-}
-
-%hook _TtC25Lyrics_NPVElementsKitImpl24LyricsElementWrapperView
-- (void)setHidden:(BOOL)hidden {
-    %orig(hidden || hidesLyricsInPlayer((UIView *)self));
-}
-- (void)didMoveToSuperview {
-    %orig;
-    UIView *view = (UIView *)self;
-    if (hidesLyricsInPlayer(view)) view.hidden = YES;
-}
-- (void)layoutSubviews {
-    %orig;
-    UIView *view = (UIView *)self;
-    if (!view.hidden && hidesLyricsInPlayer(view)) view.hidden = YES;
-}
-%end
-
-static BOOL fillMusicArtworkRoom(UIView *tilt, CGRect *targetInSuperview) {
-    if (!tilt.superview) return NO;
-    CGRect room = tilt.superview.bounds;
-    CGFloat side = MIN(room.size.width, room.size.height);
-    if (side < kCoverMinWidth) return NO;
-    if (targetInSuperview) *targetInSuperview = CGRectMake(CGRectGetMidX(room) - side / 2, CGRectGetMidY(room) - side / 2, side, side);
-    return YES;
+// Everything in it as large as it is.
+static void fill(UIView *view) {
+    for (UIView *part in view.subviews) if (!CGRectEqualToRect(part.frame, view.bounds)) part.frame = view.bounds;
 }
 
 %hook _TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView
 - (void)layoutSubviews {
     UIView *tilt = (UIView *)self;
-    BOOL player = inCoverCell(tilt);
     %orig;
-    CGRect targetArtworkRect = CGRectNull;
-    BOOL referenceArtwork = player && SGRPlayerReferenceArtwork(tilt, &targetArtworkRect, NO);
-    if (player && !referenceArtwork && musicArtwork()) referenceArtwork = fillMusicArtworkRoom(tilt, &targetArtworkRect);
     // The width first: the bar's and the pages' small tilt views skip the walk up to the cell.
     if (tilt.bounds.size.width < kCoverMinWidth || !inCoverCell(tilt)) return;
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     [sg_tilts addObject:tilt];
-    observeCoverImage(tilt, cover);
     // Kept hidden, it is whichever cover is showing: the first open can lay out a second cell in its place. Not animated,
     // though this pass may run inside Spotify's transition.
     if (sg_coverKeptHidden && cover != sg_hiddenCover && showingTilt() == tilt) {
         [UIView performWithoutAnimation:^{ SGRPlayerSetCoverHidden(YES); }];
     }
     watchHold(tilt);
-    // Consume artwork taps without disabling the surrounding pan/swipe recognizers.
-    // The original image/button never receives a touch-up, and native tap recognizers
-    // on the cover branch cannot open the fullscreen inspector.
-    UIControl *shield = objc_getAssociatedObject(cover, &kTapShieldKey);
-    if (!shield) {
-        shield = [UIControl new];
-        shield.backgroundColor = UIColor.clearColor;
-        shield.accessibilityIdentifier = @"vitrine.player.artwork-tap-shield";
-        shield.isAccessibilityElement = NO;
-        shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        objc_setAssociatedObject(cover, &kTapShieldKey, shield, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    cover.userInteractionEnabled = YES;
-    if (shield.superview != cover) [cover addSubview:shield];
-    else if (cover.subviews.lastObject != shield) [cover bringSubviewToFront:shield];
-    if (!CGRectEqualToRect(shield.frame, cover.bounds)) shield.frame = cover.bounds;
-    for (UIView *branch = cover; branch; branch = branch.superview) {
-        for (UIGestureRecognizer *gesture in branch.gestureRecognizers)
-            if ([gesture isKindOfClass:UITapGestureRecognizer.class]) gesture.enabled = NO;
-        if ([NSStringFromClass(branch.class) containsString:@"CoverArtCellImpl"]) break;
-    }
+    if (tilt == showingTilt()) SGRInstallMixNow((UIScrollView *)SGRPlayerCoverList());
     SGRPlayerMotionCoverLaidOut();
-    // The cover normally fills its native tilt bounds. Reference layouts keep native bounds and place it with a transform.
-    if (!referenceArtwork) {
-        CGRect bounds = tilt.bounds;
-        CGPoint middle = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-        if (!CGSizeEqualToSize(cover.bounds.size, bounds.size)) cover.bounds = (CGRect){cover.bounds.origin, bounds.size};
-        if (!CGPointEqualToPoint(cover.center, middle)) cover.center = middle;
-    }
-    // Resize the image proxy only. Reassigning bounds/center to every
-    // mismatched child can keep invalidating layout on the incoming cover.
-    static Class proxyClass;
-    if (!proxyClass) proxyClass = NSClassFromString(@"_TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy");
+    // The cover fills the tilt view (01.txt:37); bounds and center, unlike a frame, hold under the scale.
+    CGRect bounds = tilt.bounds;
+    CGPoint middle = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    if (!CGSizeEqualToSize(cover.bounds.size, bounds.size)) cover.bounds = (CGRect){cover.bounds.origin, bounds.size};
+    if (!CGPointEqualToPoint(cover.center, middle)) cover.center = middle;
+    // Its image is placed again for the new size (the ImageViewProxy hook below makes it fill the cover).
     for (UIView *image in cover.subviews) {
-        if ([image isKindOfClass:proxyClass] && !CGRectEqualToRect(image.frame, cover.bounds)) image.frame = cover.bounds;
+        if (!CGRectEqualToRect(image.frame, cover.bounds)) image.bounds = image.bounds, image.center = image.center;
+        // And what that holds, which can have been laid out before it stood in the cover.
+        if (!isImageProxy(image)) continue;
+        fill(image);
+        for (UIView *held in image.subviews) fill(held);
     }
 
-    cover.layer.cornerRadius = SGRRadiusArtwork;
     cover.layer.cornerCurve = kCACornerCurveContinuous;
     cover.clipsToBounds = YES;
     SGRShadowPlate *plate = SGRShadowPlateIn(tilt, &kPlateKey);
-    if (!CGRectEqualToRect(plate.bounds, cover.bounds)) plate.bounds = cover.bounds;
-    if (!CGPointEqualToPoint(plate.center, cover.center)) plate.center = cover.center;
+    roundCover(cover, plate);
+    plate.bounds = cover.bounds;
+    plate.center = cover.center;
     // The same value an animation in flight is heading to, so a layout pass never cuts one short.
-    scaleCover(tilt, currentScale(), referenceArtwork ? targetArtworkRect : CGRectNull);
-    if (player && tilt == showingTilt() && !SGAutoDJPlayerHeldOutgoingURI().length &&
-        !SGRPlayerIsTransitioning() && !SGRPlayerMotionShowing() && !SGRPlayerLyricsOpen()) {
-        UIView *host = SGRPlayerCoverList().superview;
-        NSString *uri = SGURIString(SGPlayerState().track.URI);
-        UIImage *image = uri.length ? SGRVerifiedArtworkForTrack(uri) : nil;
-        if (host.window && image && uri.length && !sg_stationaryCover) {
-            if (![sg_lastStableCoverURI isEqualToString:uri] || SGAutoDJPlayerMixPresentationState() == 0) {
-                sg_lastStableCoverImage = image;
-                sg_lastStableCoverURI = [uri copy];
-            }
-            sg_lastStableCoverHost = host;
-            sg_lastStableCoverFrame = [cover convertRect:cover.bounds toView:host];
-            cacheArtwork(uri, image, NO);
-        }
-    }
-    if (sg_stationaryCover && !SGAutoDJPlayerHeldOutgoingURI().length)
-        dispatch_async(dispatch_get_main_queue(), ^{ updateStationaryCover(); });
+    scaleCover(tilt, currentScale(), NULL);
+    if (sg_mixCover || SGAutoDJPlayerMixPresentationState() == 2) syncMixCover();
 
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ SGLog(@"redesign player: cover %@ rounded %.0f with a shadow plate, scale %.2f", NSStringFromClass(cover.class), SGRRadiusArtwork, currentScale()); });
+    dispatch_once(&once, ^{ SGLog(@"redesign player: cover %@ rounded %.0f with a shadow plate, scale %.2f", NSStringFromClass(cover.class), SGRPlayerCoverRadius(), currentScale()); });
 }
 %end
 
@@ -742,22 +485,37 @@ static UIView *coverOfImage(UIView *image) {
     %orig;
     UIView *proxy = (UIView *)self;
     if (!coverOfImage(proxy)) return;
-    for (UIView *image in proxy.subviews) {
-        if (!CGRectEqualToRect(image.frame, proxy.bounds)) image.frame = proxy.bounds;
-    }
+    fill(proxy);
 }
 %end
 
+// The proxy that holds this Encore image view, when that fills a cover as the player's does. Asked for every Encore image of
+// the app.
+static UIView *proxyOfImage(UIView *view) {
+    UIView *proxy = view.superview;
+    return isImageProxy(proxy) && coverOfImage(proxy) ? proxy : nil;
+}
+
+// Auto Layout gives it Spotify's size again after the proxy's pass: beside an iPad's page a cover of 275 showed a picture of 183.
 %hook _TtCE15Encore_MediaKitO16EncoreFoundation6Encore9ImageView
+- (void)setBounds:(CGRect)bounds {
+    UIView *proxy = proxyOfImage((UIView *)self);
+    %orig(proxy ? (CGRect){bounds.origin, proxy.bounds.size} : bounds);
+}
+
+- (void)setCenter:(CGPoint)center {
+    UIView *proxy = proxyOfImage((UIView *)self);
+    %orig(proxy ? CGPointMake(CGRectGetMidX(proxy.bounds), CGRectGetMidY(proxy.bounds)) : center);
+}
+
 - (void)layoutSubviews {
     %orig;
     UIView *view = (UIView *)self;
-    static Class proxyClass;
-    if (!proxyClass) proxyClass = NSClassFromString(@"_TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy");
-    if (![view.superview isKindOfClass:proxyClass] || !coverOfImage(view.superview)) return;
-    for (UIView *part in view.subviews) {
-        if (!CGRectEqualToRect(part.frame, view.bounds)) part.frame = view.bounds;
-    }
+    UIView *proxy = proxyOfImage(view);
+    if (!proxy) return;
+    // The cover can grow around it with no new size from Auto Layout, whose own has not changed.
+    if (!CGRectEqualToRect(view.frame, proxy.bounds)) view.frame = proxy.bounds;
+    fill(view);
 }
 %end
 
@@ -767,7 +525,6 @@ static UIView *coverOfImage(UIView *image) {
 
 @implementation SGRPlayerArtworkWatcher {
     NSInteger _paused;
-    NSString *_trackURI;
 }
 
 - (instancetype)init {
@@ -778,17 +535,9 @@ static UIView *coverOfImage(UIView *image) {
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     NSInteger paused = state.isPaused ? 1 : 0;
-    NSString *uri = SGURIString(state.track.URI);
-    BOOL trackChanged = uri.length && ![uri isEqualToString:_trackURI];
-    if (trackChanged) _trackURI = [uri copy];
-    if (paused == _paused && !trackChanged) return;
+    if (paused == _paused) return;
     _paused = paused;
-    scaleEveryCover(!trackChanged);
-    if (trackChanged) {
-        for (UIView *tilt in sg_tilts.allObjects) [tilt setNeedsLayout];
-        if (sg_stationaryCover) updateStationaryCover();
-        updateShowingVerifiedArtwork();
-    }
+    scaleEveryCover(YES);
     static NSUInteger logged;
     if (logged++ < 3) SGLog(@"redesign player: state paused=%d loading=%d, %lu covers scaled", state.isPaused, state.isLoading, (unsigned long)sg_tilts.count);
 }
@@ -796,105 +545,30 @@ static UIView *coverOfImage(UIView *image) {
 @end
 
 static SGRPlayerArtworkWatcher *sg_artworkWatcher;
-static id sg_mixPresentationObserver;
-static NSTimer *sg_lateCueArtworkTimer;
-
-static void updateVisibleHeldArtwork(void) {
-    static BOOL wasHoldingArtwork;
-    const BOOL holdsArtwork = SGAutoDJPlayerHeldOutgoingURI().length != 0;
-    if (wasHoldingArtwork && !holdsArtwork) {
-        // The incoming cell can have laid out before the carousel settled.
-        // Refresh its placement before revealing it under the outgoing cover.
-        UIView *tilt = showingTilt();
-        [tilt setNeedsLayout];
-        [tilt layoutIfNeeded];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIView *settledTilt = showingTilt();
-            [settledTilt setNeedsLayout];
-            [settledTilt layoutIfNeeded];
-        });
-    }
-    wasHoldingArtwork = holdsArtwork;
-    updateStationaryCover();
-    for (UIView *tilt in sg_tilts.allObjects) {
-        UIImageView *imageView = coverImageView(coverIn(tilt));
-        if (imageView) {
-            updateAutoDJHeldArtwork(imageView);
-        }
-    }
-    updateShowingVerifiedArtwork();
-}
-
-static void updateLateCueArtwork(void) {
-    updateVisibleHeldArtwork();
-}
-
-%hook UICollectionView
-- (void)setContentOffset:(CGPoint)offset animated:(BOOL)animated {
-    if (animated && SGAutoDJPlayerHeldOutgoingURI().length && self == SGRPlayerCoverList()) animated = NO;
-    %orig(offset, animated);
-}
-- (void)scrollToItemAtIndexPath:(NSIndexPath *)indexPath atScrollPosition:(UICollectionViewScrollPosition)position animated:(BOOL)animated {
-    if (animated && SGAutoDJPlayerHeldOutgoingURI().length && self == SGRPlayerCoverList()) animated = NO;
-    %orig(indexPath, position, animated);
-}
-%end
 
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
     sg_tilts = [NSHashTable weakObjectsHashTable];
     sg_covers = [NSMapTable weakToWeakObjectsMapTable];
-    sg_artworkByURI = [NSMutableDictionary dictionary];
-    sg_mixPresentationObserver = [NSNotificationCenter.defaultCenter addObserverForName:SGAutoDJPlayerMixPresentationDidChangeNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            SPTPlayerTrack *prepared = SGAutoDJPlayerPreparedIncomingTrack();
-            if (prepared) SGRPrefetchArtworkForTrack(prepared);
-            else if (SGAutoDJPlayerMixPresentationState() == 0) SGRPrefetchArtworkForTrack(nil);
-            updateVisibleHeldArtwork();
-            if (SGAutoDJPlayerMixPresentationState() != 0 || SGAutoDJPlayerHeldOutgoingURI().length) {
-                if (!sg_lateCueArtworkTimer) {
-                    sg_lateCueArtworkTimer = [NSTimer timerWithTimeInterval:.25 repeats:YES block:^(__unused NSTimer *timer) {
-                        updateLateCueArtwork();
-                        if (SGAutoDJPlayerMixPresentationState() == 0 && !SGAutoDJPlayerHeldOutgoingURI().length) {
-                            [sg_lateCueArtworkTimer invalidate];
-                            sg_lateCueArtworkTimer = nil;
-                        }
-                    }];
-                    [NSRunLoop.mainRunLoop addTimer:sg_lateCueArtworkTimer forMode:NSRunLoopCommonModes];
-                }
-            } else {
-                [sg_lateCueArtworkTimer invalidate];
-                sg_lateCueArtworkTimer = nil;
-            }
-        }];
     sg_artworkWatcher = [SGRPlayerArtworkWatcher new];
     SGAddPlayerStateObserver(sg_artworkWatcher);
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
-        void (^update)(void) = ^{
-            NSString *uri = SGURIString(SGPlayerState().track.URI);
-            UIImage *verified = SGRVerifiedArtworkForTrack(uri);
-            if (verified) cacheArtwork(uri, verified, YES);
-            updateShowingVerifiedArtwork();
-            if (sg_guardedIncomingArtworkURI) updateStationaryCover();
-        };
-        if (NSThread.isMainThread) update();
-        else dispatch_async(dispatch_get_main_queue(), update);
-    }];
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRPreparedArtworkDidBecomeAvailableNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        void (^update)(void) = ^{
-            SPTPlayerTrack *prepared = SGAutoDJPlayerPreparedIncomingTrack();
-            NSString *uri = note.userInfo[@"trackURI"];
-            UIImage *image = note.userInfo[@"image"];
-            if (prepared && [SGURIString(prepared.URI) isEqualToString:uri] && image)
-                cacheArtwork(uri, image, YES);
-        };
-        if (NSThread.isMainThread) update();
-        else dispatch_async(dispatch_get_main_queue(), update);
-    }];
+    for (NSNotificationName name in @[SGAutoDJPlayerMixPresentationDidChangeNotification, SGRPlayerLyricsAloneDidChange,
+                                      SGRPlayerMotionDidChangeNotification, SGRNowPlayingArtworkDidChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (sg_mixCover || SGAutoDJPlayerMixPresentationState()) syncMixCover();
+        }];
+    }
+    SGRObservePlayerTransition(sg_artworkWatcher, ^(id owner) {
+        [sg_mixCover removeFromSuperview];
+        sg_mixCover = nil;
+    }, ^(id owner) {
+        if (SGAutoDJPlayerMixPresentationState()) syncMixCover();
+    });
     SGRequireClasses(@[
         @"_TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView",
         @"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl",
-        @"_TtC22Lyrics_NPVContainerKit19LyricsContainerView",
+        @"_TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy",
+        @"_TtCE15Encore_MediaKitO16EncoreFoundation6Encore9ImageView",
     ]);
 }

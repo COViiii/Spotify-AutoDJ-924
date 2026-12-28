@@ -61,6 +61,12 @@ NSData *SGAutoDJOrderedQueueMutationRequest(NSData *getQueueResponse,
     NSString *currentUID, NSString *queueRevision,
     SGAutoDJQueueMutationPurpose purpose, NSDictionary *target,
     NSDictionary *ownedValues, NSString **error);
+// Promote a single unprepared recommendation to NEXT[1]. NEXT[0], CURRENT,
+// every manual/catalogue row, all maps and all history stay byte-identical.
+// This pure codec cannot authorize dispatch. The caller must rebind the
+// exact live occurrence, queue bytes and revision just before the operation.
+NSData *SGAutoDJOrderedClubRequest(NSDictionary *witness, NSUInteger sourceIndex);
+BOOL SGAutoDJOrderedClubEcho(NSDictionary *before, NSDictionary *after, NSUInteger sourceIndex);
 // Echo evidence only; the caller still enforces freshness/scope and must not
 // treat a native ACK as an echo. The post-write revision is parsed and returned,
 // with no ordering/atomicity assumption about Spotify's revision semantics.
@@ -74,9 +80,9 @@ NSData *SGAutoDJOrderedQueueReplayRequest(NSData *response,
     NSString **error);
 // Post-replay queue comparison. It allows map-entry ordering to
 // differ only for unique metadata keys and only these observed native-derived
-// values: the five CURRENT fade-out keys and six NEXT[0] fade-in/overlap/speed
-// keys. A changed incoming start additionally requires an exact timing echo
-// of plannedTiming (startAms, startBms, durationMs, and equal overlap).
+// values on CURRENT and NEXT[0]. A changed entry cue requires a matching
+// pair clock. A changed set of EQ bands additionally requires both volume
+// curves and all six EQ curves to match the exact stored phrase recipe.
 // All identities, row/provider/order/revision, non-allowlisted values,
 // and opaque fields must remain exact. This is not renderer verification.
 NSDictionary *SGAutoDJOrderedQueueDerivedReplayComparison(NSData *beforeResponse,

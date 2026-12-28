@@ -282,6 +282,14 @@ static BOOL SGHandoffTrackURI(NSString *value) {
             [self fail:@"autoplay-identity-changed-after-core-submit" unknown:callbackUnknown evidence:readerResult]; return;
         }
         const BOOL unknown = callbackUnknown || (admitted && !held);
+        // A refused replacement before replay owns no new lease. Cancelling
+        // the old A/B handoff here would silently discard a valid transition.
+        if (candidate[@"priorStyleFields"] && !unknown && (!admitted ||
+            ([held[@"invoked"] isEqual:@NO] && ![held[@"pendingProviderTiming"][@"armed"] boolValue]))) {
+            [self finish:@{@"available":@NO,@"priorStyleIntact":@YES,
+                @"reason":held[@"reason"] ?: readerResult[@"reason"] ?: @"replan-not-admitted"}];
+            return;
+        }
         if([held[@"reason"]isEqual:@"autoplay-native-echo-substituted-local-before-write"]){
             NSDictionary *proof=held[@"baseEffectProof"];
             const BOOL safe=[readerResult[@"available"]isEqual:@YES]&&!unknown&&

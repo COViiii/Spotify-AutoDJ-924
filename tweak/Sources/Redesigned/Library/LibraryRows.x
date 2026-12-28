@@ -11,8 +11,7 @@
 // already carries a radius half its side and is left the circle it is (r=32 in the trees, 2 of the 90 rows
 // recorded). And a hairline runs between the rows from the text's leading edge, which is where a library list
 // draws one -- a layer rather than a view, since the rows are reused as fast as the list scrolls, with its
-// actions off so a reused row does not slide its line into place. The line stays faint enough that the artwork
-// and text, rather than a repeated rule, define the rhythm of a saved collection.
+// actions off so a reused row does not slide its line into place.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Library.h"
@@ -21,15 +20,7 @@
 // starts at 76), and where the hairline starts with it.
 static const CGFloat kTextGap = 12;
 
-static char kAddRowGlassKey;
-static char kThumbKey, kCoverKey, kLineKey, kOriginalStyleKey;
-
-@interface SGRLibraryOriginalStyle : NSObject
-@property (nonatomic, strong) UIFont *font;
-@property (nonatomic, strong) UIColor *color;
-@end
-@implementation SGRLibraryOriginalStyle
-@end
+static char kThumbKey, kCoverKey, kLineKey, kAddRowGlassKey;
 
 // Spotify gives a cover a square corner and an artist's picture a circle. Only the square becomes the Kit's.
 static void roundCorners(UIView *artwork, CGFloat radius) {
@@ -86,7 +77,7 @@ static void glassLibraryAction(UIView *cell, UIView *thumb) {
 
     UIView *fill = actionFillInThumb(thumb);
     for (UIView *sub in thumb.subviews) {
-        if (sub == fill || [NSStringFromClass(sub.class) hasSuffix:@"EncoreImageView"]) {
+        if (sub == fill || SGClassEndsWith(sub.class, @"EncoreImageView")) {
             if (sub.backgroundColor) sub.backgroundColor = UIColor.clearColor;
             if (sub.layer.backgroundColor) sub.layer.backgroundColor = NULL;
             if (sub.opaque) sub.opaque = NO;
@@ -126,14 +117,15 @@ static void hairline(UIView *cell, UIView *thumb) {
     }
     if (!line) {
         line = [CALayer layer];
-        line.backgroundColor = [UIColor colorWithWhite:1 alpha:SGRIncreaseContrast() ? 0.16 : 0.08].CGColor;
+        line.backgroundColor = SGRHairline().CGColor;
         objc_setAssociatedObject(cell, &kLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (line.superlayer != cell.layer) [cell.layer addSublayer:line];
 
     CGFloat thickness = 1.0 / MAX(1, cell.window.screen.scale ?: UIScreen.mainScreen.scale);
-    CGFloat leading = CGRectGetMaxX(artwork) + kTextGap;
-    CGRect frame = CGRectMake(leading, size.height - thickness, MAX(0, size.width - leading), thickness);
+    BOOL rtl = cell.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat start = rtl ? 0 : CGRectGetMaxX(artwork) + kTextGap, end = rtl ? CGRectGetMinX(artwork) - kTextGap : size.width;
+    CGRect frame = CGRectMake(start, size.height - thickness, MAX(0, end - start), thickness);
     if (line.hidden || !CGRectEqualToRect(line.frame, frame)) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -143,56 +135,12 @@ static void hairline(UIView *cell, UIView *thumb) {
     }
 }
 
-// Rows keep the collection name prominent and its type/owner quiet. Identify only text to the right of the
-// observed artwork; a grid card or a reused cell receives its original label styling again.
-static void styleText(UIView *cell, UIView *thumb) {
-    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    CGRect cover = thumb ? SGFrameIn(thumb, cell) : CGRectZero;
-    BOOL row = thumb && cell.bounds.size.width > 300 && cell.bounds.size.height <= 120 && cover.size.width > 1;
-    SGForEachView(cell, ^(UIView *view) {
-        if (![view isKindOfClass:UILabel.class]) return;
-        UILabel *label = (UILabel *)view;
-        SGRLibraryOriginalStyle *original = objc_getAssociatedObject(label, &kOriginalStyleKey);
-        if (!row) {
-            if (original) {
-                label.font = original.font;
-                label.textColor = original.color;
-                objc_setAssociatedObject(label, &kOriginalStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            return;
-        }
-        CGRect frame = SGFrameIn(label, cell);
-        if (label.text.length && frame.size.width > 1 && CGRectGetMinX(frame) >= CGRectGetMaxX(cover) + 2) {
-            [labels addObject:label];
-        }
-    });
-    [labels sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
-        CGFloat ay = CGRectGetMinY(SGFrameIn(a, cell)), by = CGRectGetMinY(SGFrameIn(b, cell));
-        return ay < by ? NSOrderedAscending : ay > by ? NSOrderedDescending : NSOrderedSame;
-    }];
-    for (NSUInteger i = 0; i < labels.count; i++) {
-        UILabel *label = labels[i];
-        if (!objc_getAssociatedObject(label, &kOriginalStyleKey)) {
-            SGRLibraryOriginalStyle *original = [SGRLibraryOriginalStyle new];
-            original.font = label.font;
-            original.color = label.textColor;
-            objc_setAssociatedObject(label, &kOriginalStyleKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        UIFont *font = i == 0 ? SGRFont(UIFontTextStyleBody, UIFontWeightSemibold, UIContentSizeCategoryLarge)
-                              : SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryLarge);
-        UIColor *color = i == 0 ? SGRPrimary() : SGRSecondary();
-        if (![label.font isEqual:font]) label.font = font;
-        if (![label.textColor isEqual:color]) label.textColor = color;
-    }
-}
-
 static void style(UIView *cell) {
     UIView *thumb = SGRFindByIdentifier(cell, @"Artwork.Row.Library", &kThumbKey);
     if (thumb) roundCorners(thumb, SGRRadiusThumb);
     else roundCorners(SGRFindByIdentifier(cell, @"Components.UI.CardLibrary.Artwork", &kCoverKey), SGRRadiusCover);
     hairline(cell, thumb);
     glassLibraryAction(cell, thumb);
-    styleText(cell, thumb);
 
     // The first cell that held an artwork, so the line says what was found rather than what had not loaded yet.
     static BOOL logged;

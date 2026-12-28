@@ -1,5 +1,6 @@
 // Display the shared prepared and audible states in Spotify’s native duration row.
 #import "Core/SGCore.h"
+#import "Shared/AutoMix/AutoMix.h"
 
 #import "Shared/AutoMix/StreamingAutoDJ.h"
 
@@ -25,11 +26,11 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
         self.userInteractionEnabled = NO;
         self.isAccessibilityElement = YES;
         self.accessibilityIdentifier = @"vitrine.player.mixing";
-        self.accessibilityLabel = @"Mixing";
+        self.accessibilityLabel = SGL(@"Mixing");
         self.accessibilityElementsHidden = YES;
         self.alpha = 0;
         _label = [UILabel new];
-        _label.text = @"Mixing";
+        _label.text = SGL(@"Mixing");
         _label.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
         _label.textColor = UIColor.secondaryLabelColor;
         _label.isAccessibilityElement = NO;
@@ -58,16 +59,16 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     [_timer invalidate]; _timer = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationWillResignActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter removeObserver:self name:SGAutoDJPlayerMixPresentationDidChangeNotification object:nil];
     if (self.window) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentationChanged:)
             name:SGAutoDJPlayerMixPresentationDidChangeNotification object:nil];
-        __weak typeof(self) weak = self;
-        _timer = [NSTimer timerWithTimeInterval:.2 repeats:YES block:^(NSTimer *timer) {
-            (void)timer; [weak refresh];
-        }];
-        _timer.tolerance = .04;
-        [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentationChanged:)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(suspendTimer:)
+            name:UIApplicationWillResignActiveNotification object:nil];
         [self refresh];
     } else {
         [self showState:0];
@@ -80,10 +81,36 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
     return CGRectIntersectsRect([self convertRect:self.bounds toView:self.window], self.window.bounds);
 }
 
+- (void)suspendTimer:(__unused NSNotification *)notification {
+    [_timer invalidate];
+    _timer = nil;
+}
+
+- (void)updateTimer {
+    if (_timer || !self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    __weak typeof(self) weak = self;
+    // repeats: the timeline can change between player updates; ends offscreen, in the background or with AutoDJ off
+    _timer = [NSTimer timerWithTimeInterval:.2 repeats:YES block:^(NSTimer *timer) {
+        [weak refresh];
+    }];
+    _timer.tolerance = .03;
+    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+
 - (void)presentationChanged:(__unused NSNotification *)notification { [self refresh]; }
 
 - (void)refresh {
-    [self showState:(_hasRoom && [self isOnscreen]) ? SGAutoDJPlayerMixPresentationState() : 0];
+    if (!SGFlag(SGKeyAutoMix, NO)) {
+        [self suspendTimer:nil];
+        [self showState:0];
+        return;
+    }
+    [self updateTimer];
+    if (!_hasRoom && self.superview && self.window) {
+        [self placeInHost:self.superview];
+        return;
+    }
+    [self showState:(_hasRoom && [self isOnscreen]) ? SGAutoDJPlayerBadgeState() : 0];
 }
 
 - (void)showState:(NSInteger)state {
@@ -108,10 +135,18 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
             }
         }
     }
-    if (_state == state) return;
+    // Interactive dismissal can restore an old alpha without changing the pair.
+    if (_state == state) {
+        CGFloat expected = state ? 1 : 0;
+        if (self.alpha != expected) {
+            [self.layer removeAnimationForKey:@"opacity"];
+            [UIView performWithoutAnimation:^{ self.alpha = expected; }];
+        }
+        return;
+    }
     _state = state;
     BOOL visible = state != 0;
-    if (visible) _label.text = mixing ? @"Mixing" : @"Auto mix";
+    if (visible) _label.text = mixing ? SGL(@"Mixing") : SGL(@"Auto mix");
     self.accessibilityLabel = _label.text;
     self.accessibilityElementsHidden = !visible;
     self.isAccessibilityElement = visible;
@@ -137,7 +172,8 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
     CGRect a = [taken convertRect:taken.bounds toView:host], b = [remaining convertRect:remaining.bounds toView:host];
     CGRect left = CGRectGetMidX(a) < CGRectGetMidX(b) ? a : b;
     CGRect right = CGRectGetMidX(a) < CGRectGetMidX(b) ? b : a;
-    CGSize text = [@"Auto mix" sizeWithAttributes:@{NSFontAttributeName:_label.font}];
+    CGSize text = [SGL(@"Auto mix") sizeWithAttributes:@{NSFontAttributeName:_label.font}];
+    text.width = MAX(text.width, [SGL(@"Mixing") sizeWithAttributes:@{NSFontAttributeName:_label.font}].width);
     CGFloat width = ceil(text.width) + 24, height = MAX(16, ceil(text.height));
     CGFloat gap = CGRectGetMinX(right) - CGRectGetMaxX(left);
     if (gap < width + 16) { [self showState:0]; return; }
@@ -167,11 +203,17 @@ static UIView *nativeMixingFind(UIView *host, NSString *identifier, void *key) {
 
 static char mixingViewKey;
 %hook _TtC20NowPlaying_ModesImpl19DurationElementUnit
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *host = ((UIViewController *)self).viewIfLoaded;
+    if (host) [host setNeedsLayout];
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     SGNativePlayerMixingView *view = objc_getAssociatedObject(host, &mixingViewKey);
+    if (!view && !SGFlag(SGKeyAutoMix, NO)) return;
     if (!view) {
         view = [[SGNativePlayerMixingView alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(host, &mixingViewKey, view, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

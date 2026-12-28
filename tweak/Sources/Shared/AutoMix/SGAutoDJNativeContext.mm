@@ -1,4 +1,5 @@
 #import "../../Core/SGAutoDJContextPolicy.h"
+#include "../../Core/SGAutoDJImageProfile.hpp"
 #import "SGAutoDJNativeContext.h"
 #include <atomic>
 #include <cmath>
@@ -12,7 +13,20 @@ void SGAutoDJNativeContextForwarder(void);
 void SGAutoDJNativeContextInvoke(uintptr_t,void*,const void*,const void*,const void*,void*);
 }
 namespace {
-constexpr uintptr_t preferred=0x100000000, updater=0x10317BAD8, ctor=0x102E0DFBC,dtor=0x101571B84,erase=0x10366E484;
+constexpr uintptr_t preferred=0x100000000;
+struct NativeContextAddresses {
+ uintptr_t ownerTable, ownerGetter, ownerDelegate, updater, ctor, dtor, erase, callableTable, callableInvoke;
+ uint32_t updateWords[2];
+ bool checkCallable;
+};
+constexpr NativeContextAddresses kAddr9190 = {
+ 0x10CA489A0, 0x10104192C, 0x106CDA434, 0x10317BAD8, 0x102E0DFBC, 0x101571B84, 0x10366E484,
+ 0x10CAB0930, 0x1099B0188, {0xA9BA6FFC, 0xA90167FA}, true
+};
+constexpr NativeContextAddresses kAddr924 = {
+ 0x10DD52AA8, 0x101CD5920, 0x1010498EC, 0x10176DDBC, 0x102A9A110, 0x104C7A790, 0x106784FAC,
+ 0, 0, {0xAA1E03E4, 0x959647B6}, false
+};
 constexpr size_t identityBytes=1024,contextBytes=0x418;
 const std::string nonceKey="vitrine.autodj.transaction";
 static_assert(sizeof(std::string)==0x18&&alignof(std::string)==8,"verified native libc++ string ABI");
@@ -22,7 +36,8 @@ struct Text {char bytes[identityBytes]={};size_t size=0;};
 // native internal key is only shape-checked, never confused with external SID.
 struct Binding {Text session,context,uri,uid,nonce,mode;char recipe[65536]={};size_t recipeSize=0;bool hasRecipe=false,hasMode=false;uint64_t diagnosticOrdinal=0;char oldNonces[1024][36]={};size_t oldNonceCount=0;};
 struct Range {uintptr_t begin=0,end=0;bool executable=false;};
-struct Image {uintptr_t base=0;Range ranges[32]={};size_t count=0;
+struct Image {uintptr_t base=0;Range ranges[32]={};size_t count=0;bool is924=false;
+ const NativeContextAddresses &addr()const{return is924 ? kAddr924 : kAddr9190;}
  uintptr_t address(uintptr_t p)const{return base+p-preferred;}
  bool contains(uintptr_t p,size_t n,bool code)const{if(!p||!n||p>UINTPTR_MAX-n)return false;for(size_t i=0;i<count;++i)if((!code||ranges[i].executable)&&p>=ranges[i].begin&&p+n<=ranges[i].end)return true;return false;}
 };
@@ -84,27 +99,33 @@ bool eligible(const void*raw,const Binding&b,bool expectNonce,uint8_t**source=nu
  if(matches!=1)return false;if(source)*source=matched;return true;
 }
 bool nativeOwner(const void*owner){
+ const auto &ad = image.addr();
  if(!shaped(owner,0x58))return false;uintptr_t table=0,target=0,vt=0,a=0,b=0,c=0,invoke=0;std::memcpy(&table,owner,8);
- if(table!=image.address(0x10CA489A0)||!image.contains(table,0x1D0,false))return false;
+ if(table!=image.address(ad.ownerTable)||!image.contains(table,0x1D0,false))return false;
  std::memcpy(&a,reinterpret_cast<void*>(table+0x30),8);std::memcpy(&b,reinterpret_cast<void*>(table+0xB8),8);std::memcpy(&c,reinterpret_cast<void*>(table+0x1C8),8);
- if(a!=image.address(0x10104192C)||c!=image.address(0x106CDA434)||b!=reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder))return false;
+ if(a!=image.address(ad.ownerGetter)||c!=image.address(ad.ownerDelegate)||b!=reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder))return false;
+ if(!ad.checkCallable){
+  uintptr_t delegatePtr=0;std::memcpy(&delegatePtr,static_cast<const uint8_t*>(owner)+0x20,8);
+  return delegatePtr!=0 && !(delegatePtr%8);
+ }
  std::memcpy(&target,static_cast<const uint8_t*>(owner)+0x50,8);if(target!=reinterpret_cast<uintptr_t>(owner)+0x38)return false;
- std::memcpy(&vt,reinterpret_cast<void*>(target),8);if(vt!=image.address(0x10CAB0930)||!image.contains(vt,0x38,false))return false;
- std::memcpy(&invoke,reinterpret_cast<void*>(vt+0x30),8);return invoke==image.address(0x1099B0188)&&image.contains(invoke,4,true);
+ std::memcpy(&vt,reinterpret_cast<void*>(target),8);if(vt!=image.address(ad.callableTable)||!image.contains(vt,0x38,false))return false;
+ std::memcpy(&invoke,reinterpret_cast<void*>(vt+0x30),8);return invoke==image.address(ad.callableInvoke)&&image.contains(invoke,4,true);
 }
 // The packaged main image has149 load commands (clean146); retain the byte
 // bound and accommodate validated injected dylib load commands without assuming
 // a small system-image command count. Harness parses the same real headers.
 bool discoverHeader(const mach_header_64*h,Image&out){
  if(!h||h->magic!=MH_MAGIC_64||h->ncmds>512||h->sizeofcmds>65536)return false;
- out.base=reinterpret_cast<uintptr_t>(h);const uint8_t*p=reinterpret_cast<const uint8_t*>(h+1),*end=p+h->sizeofcmds;bool uuid=false;
- const uint8_t expected[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
+ out.base=reinterpret_cast<uintptr_t>(h);const uint8_t*p=reinterpret_cast<const uint8_t*>(h+1),*end=p+h->sizeofcmds;
+ sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;
  for(uint32_t i=0;i<h->ncmds;++i){if(size_t(end-p)<sizeof(load_command))return false;auto c=reinterpret_cast<const load_command*>(p);if(c->cmdsize<sizeof(load_command)||c->cmdsize>size_t(end-p))return false;
-  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return false;uuid=!std::memcmp(reinterpret_cast<const uuid_command*>(p)->uuid,expected,16);}
+  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return false;kind=sg_autodj_profile::kindForUUID(reinterpret_cast<const uuid_command*>(p)->uuid);}
   if(c->cmd==LC_SEGMENT_64){if(c->cmdsize<sizeof(segment_command_64))return false;auto s=reinterpret_cast<const segment_command_64*>(p);if((s->initprot&VM_PROT_READ)&&s->vmsize){if(out.count==32||s->vmaddr<preferred||s->vmaddr-preferred>UINTPTR_MAX-out.base||s->vmsize>UINTPTR_MAX-(out.base+s->vmaddr-preferred))return false;out.ranges[out.count++]={out.base+s->vmaddr-preferred,out.base+s->vmaddr-preferred+s->vmsize,bool(s->initprot&VM_PROT_EXECUTE)};}}
   p+=c->cmdsize;
  }
- return uuid;
+ out.is924=(kind==sg_autodj_profile::Kind::Spotify924);
+ return kind!=sg_autodj_profile::Kind::Unknown;
 }
 bool discover(Image&out){return discoverHeader(reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0)),out);}
 bool code(const Image&i,uintptr_t p,const uint32_t*words,size_t bytes){uintptr_t at=i.address(p);return i.contains(at,bytes,true)&&!std::memcmp(reinterpret_cast<void*>(at),words,bytes);}
@@ -120,17 +141,23 @@ bool replaceSlot(uintptr_t address,uintptr_t expected,uintptr_t replacement){
  return changed&&restored;
 }
 bool installImage(const Image&candidate){
- const uint32_t copyWords[2]={0xA9BE4FF4,0xA9017BFD},updateWords[2]={0xA9BA6FFC,0xA90167FA},eraseWords[4]={0xD10143FF,0xA90257F6,0xA9034FF4,0xA9047BFD};
+ const auto &ad = candidate.addr();
+ const uint32_t copyWords[2]={0xA9BE4FF4,0xA9017BFD},eraseWords[4]={0xD10143FF,0xA90257F6,0xA9034FF4,0xA9047BFD};
  const uint32_t getterWords[2]={0xD100C3FF,0xA9014FF4},delegateWords[2]={0xF9401409,0x3DC00800},invokeWords[2]={0xA9BB6FFC,0xA9015FF8};
- if(!code(candidate,0x10104192C,getterWords,8)||!code(candidate,0x106CDA434,delegateWords,8)||!code(candidate,0x1099B0188,invokeWords,8)||!code(candidate,ctor,copyWords,8)||!code(candidate,dtor,copyWords,8)||!code(candidate,updater,updateWords,8)||!code(candidate,erase,eraseWords,16)){installError.store(2);return false;}
- uintptr_t table=candidate.address(0x10CA489A0),entry=0,original=candidate.address(updater);if(!candidate.contains(table,0x1D0,false)){installError.store(3);return false;}
+ if(!code(candidate,ad.ownerGetter,getterWords,8)||!code(candidate,ad.ownerDelegate,delegateWords,8)||
+    (ad.checkCallable && !code(candidate,ad.callableInvoke,invokeWords,8))||
+    !code(candidate,ad.ctor,copyWords,8)||!code(candidate,ad.dtor,copyWords,8)||
+    !code(candidate,ad.updater,ad.updateWords,8)||!code(candidate,ad.erase,eraseWords,16)){installError.store(2);return false;}
+ uintptr_t table=candidate.address(ad.ownerTable),entry=0,original=candidate.address(ad.updater);if(!candidate.contains(table,0x1D0,false)){installError.store(3);return false;}
  uintptr_t getter=0,delegate=0,invoke=0;std::memcpy(&getter,reinterpret_cast<void*>(table+0x30),8);std::memcpy(&delegate,reinterpret_cast<void*>(table+0x1C8),8);
- uintptr_t callable=candidate.address(0x10CAB0930);if(!candidate.contains(callable,0x38,false)){installError.store(3);return false;}std::memcpy(&invoke,reinterpret_cast<void*>(callable+0x30),8);
- if(getter!=candidate.address(0x10104192C)||delegate!=candidate.address(0x106CDA434)||invoke!=candidate.address(0x1099B0188)){installError.store(3);return false;}
+ if(ad.checkCallable){
+  uintptr_t callable=candidate.address(ad.callableTable);if(!candidate.contains(callable,0x38,false)){installError.store(3);return false;}std::memcpy(&invoke,reinterpret_cast<void*>(callable+0x30),8);
+ }
+ if(getter!=candidate.address(ad.ownerGetter)||delegate!=candidate.address(ad.ownerDelegate)||(ad.checkCallable&&invoke!=candidate.address(ad.callableInvoke))){installError.store(3);return false;}
  std::memcpy(&entry,reinterpret_cast<void*>(table+0xB8),8);uintptr_t ours=reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder),published=__atomic_load_n(&SGAutoDJNativeContextOriginalTarget,__ATOMIC_ACQUIRE);
  if(entry==ours)return installed.load()&&published==original&&image.base==candidate.base;
  if(entry!=original||(published&&published!=original)){installError.store(4);return false;}
- image=candidate;copyContext=reinterpret_cast<Copy>(candidate.address(ctor));destroyContext=reinterpret_cast<Destroy>(candidate.address(dtor));eraseKey=reinterpret_cast<Erase>(candidate.address(erase));
+ image=candidate;copyContext=reinterpret_cast<Copy>(candidate.address(ad.ctor));destroyContext=reinterpret_cast<Destroy>(candidate.address(ad.dtor));eraseKey=reinterpret_cast<Erase>(candidate.address(ad.erase));
  // Immutable before publication: even a concurrent unarmed entry has an original.
  if(!published)__atomic_store_n(&SGAutoDJNativeContextOriginalTarget,original,__ATOMIC_RELEASE);
  if(!replaceSlot(table+0xB8,original,ours)){installError.store(5);return false;}
@@ -143,7 +170,7 @@ extern "C" BOOL SGAutoDJNativeContextRecognizesImage(void) {
 }
 extern "C" BOOL SGAutoDJNativeContextInstall(NSString**error){
  if(!NSThread.isMainThread){if(error)*error=@"native-context-main-thread-required";return NO;}
- if(installed.load()){uintptr_t current=0;std::memcpy(&current,reinterpret_cast<void*>(image.address(0x10CA489A0)+0xB8),8);if(current==reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder)&&__atomic_load_n(&SGAutoDJNativeContextOriginalTarget,__ATOMIC_ACQUIRE)==image.address(updater))return YES;if(error)*error=@"native-context-slot-changed";return NO;}Image candidate;if(!discover(candidate)){installError.store(1);if(error)*error=@"native-context-image-unsupported";return NO;}
+ if(installed.load()){const auto &ad=image.addr();uintptr_t current=0;std::memcpy(&current,reinterpret_cast<void*>(image.address(ad.ownerTable)+0xB8),8);if(current==reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder)&&__atomic_load_n(&SGAutoDJNativeContextOriginalTarget,__ATOMIC_ACQUIRE)==image.address(ad.updater))return YES;if(error)*error=@"native-context-slot-changed";return NO;}Image candidate;if(!discover(candidate)){installError.store(1);if(error)*error=@"native-context-image-unsupported";return NO;}
  if(!installImage(candidate)){if(error)*error=@"native-context-install-refused";return NO;}return YES;
 }
 extern "C" NSDictionary *SGAutoDJNativeContextRegisterTransaction(NSString*session,NSString*context,NSString*uri,NSString*uid,NSDictionary*metadata,NSString**error){
@@ -240,7 +267,7 @@ extern "C" NSDictionary *SGAutoDJNativeContextStatus(void){
 #endif
  return [result copy];
 }
-extern "C" uintptr_t SGAutoDJNativeContextUnwrapUpdater(uintptr_t table,uintptr_t entry){if(installed.load()&&table==image.address(0x10CA489A0)&&entry==reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder)&&__atomic_load_n(&SGAutoDJNativeContextOriginalTarget,__ATOMIC_ACQUIRE)==image.address(updater))return image.address(updater);return entry;}
+extern "C" uintptr_t SGAutoDJNativeContextUnwrapUpdater(uintptr_t table,uintptr_t entry){const auto &ad=image.addr();if(installed.load()&&table==image.address(ad.ownerTable)&&entry==reinterpret_cast<uintptr_t>(&SGAutoDJNativeContextForwarder)&&__atomic_load_n(&SGAutoDJNativeContextOriginalTarget,__ATOMIC_ACQUIRE)==image.address(ad.updater))return image.address(ad.updater);return entry;}
 __attribute__((noinline)) static void performNativeContext(void*owner,const void*context,const void*key,const void*options,void*sret){
  bool use=false;Binding current;
  if(pending.load(std::memory_order_acquire)){

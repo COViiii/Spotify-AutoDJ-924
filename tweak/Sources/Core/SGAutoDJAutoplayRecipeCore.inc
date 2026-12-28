@@ -18,9 +18,9 @@ bool nativeRead(uintptr_t address,void *output,size_t bytes) noexcept {
 }
 template<typename NativeImage>
 NSDictionary *parseHeldAudioMetadata(const NativeImage &image, uintptr_t row) {
-    constexpr uintptr_t parseVA = 0x10354FB34, destroyVA = 0x1040235D4;
-    const auto parse = image.address(parseVA);
-    const auto destroy = image.address(destroyVA);
+    const auto &ad = image.addr();
+    const auto parse = image.address(ad.parseAudio);
+    const auto destroy = image.address(ad.destroyAudio);
     const uint32_t parseWords[] = {0xD10143FF,0xA90257F6};
     const uint32_t destroyWords[] = {0xA9BE4FF4,0xA9017BFD};
     if (!image.verified || !image.contains(parse,sizeof(parseWords),true) ||
@@ -75,7 +75,7 @@ NSDictionary *parseHeldAudioMetadata(const NativeImage &image, uintptr_t row) {
 
 struct PublisherSourceProjection {
     using Destroy = void(*)(void *);
-    alignas(16) uint8_t source[0x470]{};
+    alignas(16) uint8_t source[0x4F8]{};
     Destroy destroy=nullptr;
     bool live=false;
     ~PublisherSourceProjection() noexcept { if(live)destroy(source); }
@@ -84,11 +84,21 @@ struct PublisherSourceProjection {
 template<typename NativeImage>
 NSString *buildPublisherSourceProjection(const NativeImage &image,uintptr_t source,MetadataGetter getter,
                                           const char *expectedProvider,bool enableTrackMode,const std::string &recipe,PublisherSourceProjection &out) {
-    constexpr uint32_t builderWords[]={0xA9BD57F6,0xA9014FF4,0xA9027BFD};
+    const auto &ad = image.addr();
+    constexpr uint32_t builderWords9190[]={0xA9BD57F6,0xA9014FF4,0xA9027BFD};
+    constexpr uint32_t copyWords924[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0x94FA2A91,0x94FF32BA};
     constexpr uint32_t destroyWords[]={0xA9BE4FF4,0xA9017BFD,0x910043FD};
-    const uintptr_t builder=image.address(0x107D8471C),destroy=image.address(0x1046954FC);
-    if(!getter||!image.contains(builder,sizeof(builderWords),true)||!image.contains(destroy,sizeof(destroyWords),true)||
-       std::memcmp(reinterpret_cast<const void *>(builder),builderWords,sizeof(builderWords))||
+    constexpr uint32_t createWords[]={0xD10083FF,0xA9017BFD,0x910043FD,0xF9400029,0xF9400048};
+    constexpr uint32_t moveWords[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3};
+    constexpr uint32_t mapDestroyWords[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0xA9400801};
+    const uintptr_t builder=image.address(ad.buildOrCopySource),destroy=image.address(ad.destroySource);
+    const bool builderOK = image.is924
+        ? (image.contains(builder,sizeof(copyWords924),true)&&!std::memcmp(reinterpret_cast<const void *>(builder),copyWords924,sizeof(copyWords924))&&
+           image.contains(image.address(ad.metadataCreate),sizeof(createWords),true)&&!std::memcmp(reinterpret_cast<const void *>(image.address(ad.metadataCreate)),createWords,sizeof(createWords))&&
+           image.contains(image.address(ad.metadataMove),sizeof(moveWords),true)&&!std::memcmp(reinterpret_cast<const void *>(image.address(ad.metadataMove)),moveWords,sizeof(moveWords))&&
+           image.contains(image.address(ad.metadataDestroy),sizeof(mapDestroyWords),true)&&!std::memcmp(reinterpret_cast<const void *>(image.address(ad.metadataDestroy)),mapDestroyWords,sizeof(mapDestroyWords)))
+        : (image.contains(builder,sizeof(builderWords9190),true)&&!std::memcmp(reinterpret_cast<const void *>(builder),builderWords9190,sizeof(builderWords9190)));
+    if(!getter||!builderOK||!image.contains(destroy,sizeof(destroyWords),true)||
        std::memcmp(reinterpret_cast<const void *>(destroy),destroyWords,sizeof(destroyWords)))
         return @"publisher-current-mode-native-builder-unverified";
     auto *original=reinterpret_cast<const uint8_t *>(source);
@@ -144,16 +154,30 @@ NSString *buildPublisherSourceProjection(const NativeImage &image,uintptr_t sour
             [](const Row &row,const std::string &key){return row.first<key;});
         metadata.insert(recipeInsertion,{recipeKey,recipe});
     }
-    alignas(8) uint8_t track[0x60]{};
-    for(size_t offset=0;offset<sizeof(track);offset+=24)
-        if(!nativeRead(source+offset,track+offset,24))
-            return @"publisher-current-mode-track-header-unreadable";
-    const FlatHeader projected{reinterpret_cast<uintptr_t>(metadata.data()),metadata.size(),metadata.size()};
-    std::memcpy(track+0x30,&projected,sizeof(projected));
     out.destroy=reinterpret_cast<PublisherSourceProjection::Destroy>(destroy);
-    using Build=void(*)(void *,const void *,const void *);
-    reinterpret_cast<Build>(builder)(out.source,track,original+0x90);
-    out.live=true;
+    if(image.is924){
+        using CopySource=void(*)(void *,const void *);
+        using MapCreate=void(*)(void *,const Row *const *,const Row *const *);
+        using MapMove=void(*)(void *,void *);
+        using MapDestroy=void(*)(void *);
+        struct MapGuard { FlatHeader bytes{}; MapDestroy dtor=nullptr; bool live=false; ~MapGuard() noexcept { if(live&&dtor)dtor(&bytes); } } projectedMap{{},reinterpret_cast<MapDestroy>(image.address(ad.metadataDestroy)),false};
+        reinterpret_cast<CopySource>(builder)(out.source,original);
+        out.live=true;
+        const Row *begin=metadata.data(), *end=begin+metadata.size();
+        reinterpret_cast<MapCreate>(image.address(ad.metadataCreate))(&projectedMap.bytes,&begin,&end);
+        projectedMap.live=true;
+        reinterpret_cast<MapMove>(image.address(ad.metadataMove))(out.source+0x30,&projectedMap.bytes);
+    } else {
+        alignas(8) uint8_t track[0x60]{};
+        for(size_t offset=0;offset<sizeof(track);offset+=24)
+            if(!nativeRead(source+offset,track+offset,24))
+                return @"publisher-current-mode-track-header-unreadable";
+        const FlatHeader projected{reinterpret_cast<uintptr_t>(metadata.data()),metadata.size(),metadata.size()};
+        std::memcpy(track+0x30,&projected,sizeof(projected));
+        using Build=void(*)(void *,const void *,const void *);
+        reinterpret_cast<Build>(builder)(out.source,track,original+0x90);
+        out.live=true;
+    }
     const auto *mode=getter(out.source+0x30,&modeKey);
     const auto *recipeReadback=getter(out.source+0x30,&recipeKey);
     const bool matches=enableTrackMode?(mode&&*mode=="auto"):!mode;
@@ -232,8 +256,13 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
        !text(candidate,@"recipe",recipe,4096)||!canonicalTrackURI(a)||!canonicalTrackURI(b)||
        au==bu)return failure(@"autoplay-candidate-invalid");
     const bool catalogue=SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(o[@"contextURI"]));
+    const bool manualReturn=[candidate[@"providerPolicy"] isEqual:@"manual-current-to-autoplay-next-zero-v1"];
     std::string currentOrigin,nextOrigin;
-    if(catalogue){
+    if(manualReturn){
+        if(catalogue||!canonicalTrackURI(context)||a==b||!text(candidate,@"recommendationNextOrigin",nextOrigin)||
+           !SGAutoDJRecommendationOriginMatchesSource(candidate[@"recommendationNextOrigin"],o[@"contextURI"]))
+            return failure(@"autoplay-manual-return-origin-unverified");
+    }else if(catalogue){
         if(![candidate[@"providerPolicy"] isEqual:@"same-provider-autoplay-prefix-v1"]||
            a==b||!text(candidate,@"recommendationCurrentOrigin",currentOrigin)||
            !text(candidate,@"recommendationNextOrigin",nextOrigin)||
@@ -274,15 +303,17 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
     uintptr_t incoming=0;
     if(!gate_occurrence_draft::proveFirstForward(pair,nativeRead,SGAutoDJControlEpochRead,&incoming).exact()||!incoming)
         return failure(@"autoplay-exact-first-forward-unverified");
+    const auto &ad = image.addr();
+    const auto layout = image.layout();
     constexpr uint8_t getterWords[]={0xFF,0xC3,0x00,0xD1,0xF4,0x4F,0x01,0xA9,0xFD,0x7B,0x02,0xA9,0xFD,0x83,0x00,0x91};
-    const uintptr_t getAddress=image.address(0x10715ECE4);
+    const uintptr_t getAddress=image.address(ad.metadataGetter);
     if(!image.contains(getAddress,sizeof(getterWords),true)||std::memcmp(reinterpret_cast<const void *>(getAddress),getterWords,sizeof(getterWords)))
         return failure(@"autoplay-metadata-getter-unverified");
     const auto get=reinterpret_cast<MetadataGetter>(getAddress);
-    if(catalogue&&(!heldRecommendationRowMatches(session+0x4D8,get,currentOrigin)||
+    if(catalogue&&(!heldRecommendationRowMatches(session+layout.currentSourceOffset,get,currentOrigin)||
                    !heldRecommendationRowMatches(incoming,get,nextOrigin)))
         return failure(@"autoplay-catalogue-occurrence-changed");
-    NSDictionary *flags=SGAutoDJCachedContextReaderFlagsOnHeldContext(reinterpret_cast<const void *>(session+0x1088),context,get,true);
+    NSDictionary *flags=SGAutoDJCachedContextReaderFlagsOnHeldContext(reinterpret_cast<const void *>(session+layout.contextOffset),context,get,true);
     NSDictionary *modes=SGAutoDJCurrentRefreshControllerStateHeldCore(session);
     const bool generalUnset=[modes[@"generalUnset"]boolValue];
     const bool generalAuto=[modes[@"generalAuto"]boolValue];
@@ -296,13 +327,12 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
     // Recertify the same native publisher used by the reviewed experiment.
     uintptr_t publisher=0,table=0,entry=0;
     constexpr uint32_t prologue[]={0xD10503FF,0xA90F67FA,0xA9105FF8,0xA91157F6,0xA9124FF4,0xA9137BFD,0x9104C3FD};
-    constexpr uint32_t viewAndCall[]={0xF94003E8,0x9136E109,0x9113010A,0xA902ABE9,0xB9003BF9,0x9137A108,0xA9042BE8,0xB90053FF,0x95BB8C0A,0xF9401D08,0x910003E1,0xD63F0100,0x910042C0};
-    const uintptr_t call=image.address(0x102C01AA0);
-    if(!nativeRead(session+0x2580,&publisher,8)||!publisher||publisher%8||!nativeRead(publisher,&table,8)||
-       table!=image.address(0x10CA899F8)||!image.contains(table,0x40,false)||!nativeRead(table+0x38,&entry,8)||
-       entry!=image.address(0x102C019FC)||!image.contains(entry,sizeof(prologue),true)||
-       !image.contains(call,sizeof(viewAndCall),true)||std::memcmp(reinterpret_cast<const void *>(entry),prologue,sizeof(prologue))||
-       std::memcmp(reinterpret_cast<const void *>(call),viewAndCall,sizeof(viewAndCall)))return failure(@"autoplay-publisher-unverified");
+    const uintptr_t call=image.address(ad.publisherViewAndCall);
+    if(!nativeRead(session+layout.publisherOffset,&publisher,8)||!publisher||publisher%8||!nativeRead(publisher,&table,8)||
+       table!=image.address(ad.publisher)||!image.contains(table,0x40,false)||!nativeRead(table+0x38,&entry,8)||
+       entry!=image.address(ad.publisherUpdate38)||!image.contains(entry,sizeof(prologue),true)||
+       !image.contains(call,sizeof(ad.publisherViewWords),true)||std::memcmp(reinterpret_cast<const void *>(entry),prologue,sizeof(prologue))||
+       std::memcmp(reinterpret_cast<const void *>(call),ad.publisherViewWords,sizeof(ad.publisherViewWords)))return failure(@"autoplay-publisher-unverified");
     NSDictionary *routing=SGAutoDJOutgoingTransitionWitness(a.c_str(),au.c_str());
     if(![routing[@"factorySlotVerified"]boolValue]||![routing[@"metadataSlotVerified"]boolValue]||
        ![routing[@"activeAudioMetadataSlotVerified"]boolValue]||![routing[@"currentOccurrenceMatches"]boolValue]||
@@ -315,9 +345,16 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
         return @{@"available":@NO,@"reason":@"autoplay-incoming-baseline-pending",
             @"invoked":@NO,@"acceptanceUnknown":@NO,@"retryAllowed":@YES,@"rendererVerified":@NO};
     }
+    NSDictionary *priorFields=candidate[@"priorStyleFields"];
+    if (priorFields && (![priorFields isKindOfClass:NSDictionary.class] ||
+        ![priorFields[@"audio.fade_out_start_time"] isEqual:[candidate[@"priorStyleCue"] stringValue]] ||
+        ![priorFields[@"audio.fade_out_duration"] isEqual:[candidate[@"priorStyleDuration"] stringValue]] ||
+        [candidate[@"priorStyleCue"] doubleValue]<=(position.doubleValue+12)*1000 ||
+        SGAutoDJOutgoingTransitionNeedsCleanup(revision.unsignedLongLongValue,a.c_str(),au.c_str())))
+        return failure(@"autoplay-prior-style-no-longer-current");
     // Retire an ended/obsolete owned outgoing lease before touching this pair.
     // This uses only the backend's conditional restoration, never a queue write.
-    if([routing[@"ownsOutgoingFields"]boolValue]){
+    if(!priorFields && [routing[@"ownsOutgoingFields"]boolValue]){
         if(!SGAutoDJOutgoingTransitionNeedsCleanup(revision.unsignedLongLongValue,a.c_str(),au.c_str()))
             return failure(@"autoplay-outgoing-lease-already-active");
         NSDictionary *retired=SGAutoDJOutgoingTransitionRestore(revision.unsignedLongLongValue,a.c_str(),au.c_str());
@@ -334,7 +371,15 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
         if(context!=a || a==b || !sourceContext || *sourceContext!=a)
             return failure(@"autoplay-track-seed-source-context-unverified");
     }
-    const char *expectedSourceProvider=seedAutoplay?"context":"autoplay";
+    if(manualReturn){
+        const std::string markedKey="manually_queued",inQueueKey="is_queued";
+        const auto *marked=get(reinterpret_cast<const void *>(source+0x30),&markedKey);
+        const auto *queued=get(reinterpret_cast<const void *>(source+0x30),&inQueueKey);
+        if(!marked||*marked!="true"||(queued&&*queued!="true")||
+           !heldRecommendationRowMatches(incoming,get,nextOrigin))
+            return failure(@"autoplay-manual-return-pair-changed");
+    }
+    const char *expectedSourceProvider=manualReturn?"queue":seedAutoplay?"context":"autoplay";
     PublisherSourceProjection projected,rollback;
     NSString *error=buildPublisherSourceProjection(image,source,get,expectedSourceProvider,true,recipe,projected);
     if(error)return failure(error);
@@ -397,7 +442,7 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
             localEchoArbitrationReason=@"pair-or-deadline-changed-after-base-inspection";
     }
     using Cache=uint64_t(*)(void *,const void *,const void *,const void *);
-    const auto cache=reinterpret_cast<Cache>(image.address(0x102200B14));
+    const auto cache=reinterpret_cast<Cache>(image.address(ad.controllerSourceC0));
     bool cacheAttempted=false,cacheRestored=false,invoked=false;
     NSDictionary *replay=nil;
     const auto exactCurrent=[&](){
@@ -414,10 +459,19 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
         if(!nativeRead(controller+0x508,&tag,4)||tag!=15||!publisherCachedRecipeMatches(controller,recipe))
             error=@"autoplay-projected-cache-readback-failed";
         else if(identity(pair)&&NSProcessInfo.processInfo.systemUptime<deadline.doubleValue){
-            replay=SGAutoDJParentContextReapplyRunHeldCore(wrapper,session,
-                @{@"action":@"reapply-current",@"controlRevision":revision,@"sessionID":o[@"sessionID"],
-                  @"contextURI":o[@"contextURI"],@"currentURI":o[@"outgoingURI"],@"currentUID":o[@"outgoingUID"],
-                  @"nextURI":o[@"incomingURI"],@"nextUID":o[@"incomingUID"]});
+            NSMutableDictionary *request=[@{@"action":@"reapply-current",@"controlRevision":revision,
+                @"sessionID":o[@"sessionID"],@"contextURI":o[@"contextURI"],
+                @"currentURI":o[@"outgoingURI"],@"currentUID":o[@"outgoingUID"],
+                @"nextURI":o[@"incomingURI"],@"nextUID":o[@"incomingUID"]} mutableCopy];
+            if (catalogue) {
+                // The catalogue policy, both held providers, their markers
+                // and these exact origins were validated above.
+                NSMutableDictionary *station=[@{@"current":candidate[@"recommendationCurrentOrigin"],
+                    @"next":candidate[@"recommendationNextOrigin"]} mutableCopy];
+                if (candidate[@"recommendationSeedTrack"]) station[@"seed"]=candidate[@"recommendationSeedTrack"];
+                request[@"station"]=[station copy];
+            }
+            replay=SGAutoDJParentContextReapplyRunHeldCore(wrapper,session,[request copy]);
             invoked=[replay[@"invoked"]boolValue];
         }else error=@"autoplay-pair-or-deadline-changed-after-cache";
     }catch(...){error=@"autoplay-native-exception";}
@@ -490,7 +544,9 @@ NSDictionary *SGAutoDJAutoplayRecipeRunHeldCore(uintptr_t wrapper,uintptr_t sess
                 revision.unsignedLongLongValue,a.c_str(),au.c_str(),source,cue.intValue,length.intValue);
         else
 #endif
-        result[@"outgoingTrackInfo"]=SGAutoDJOutgoingTransitionApply(revision.unsignedLongLongValue,a.c_str(),au.c_str(),source,cue.intValue,length.intValue);
+        result[@"outgoingTrackInfo"]=priorFields ?
+            SGAutoDJOutgoingTransitionReplaceStyle(revision.unsignedLongLongValue,a.c_str(),au.c_str(),source,cue.intValue,length.intValue,priorFields) :
+            SGAutoDJOutgoingTransitionApply(revision.unsignedLongLongValue,a.c_str(),au.c_str(),source,cue.intValue,length.intValue);
         if(![result[@"outgoingTrackInfo"][@"trackInfoMatches"]boolValue]||
            ![result[@"outgoingTrackInfo"][@"attacherMatches"]boolValue]){
             SGAutoDJIncomingTransitionStop();

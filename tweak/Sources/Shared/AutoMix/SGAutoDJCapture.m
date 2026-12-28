@@ -175,9 +175,11 @@ static void startPlaybackClockTimer(uint64_t generation) {
         }
         [playbackClockTimer invalidate];
         appendPlaybackClockSample(generation);
+        // repeats: there is no playback clock callback during a recording; ends when recording stops
         playbackClockTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer) {
             appendPlaybackClockSample(generation);
         }];
+        playbackClockTimer.tolerance = .05;
         [NSRunLoop.mainRunLoop addTimer:playbackClockTimer forMode:NSRunLoopCommonModes];
     });
 }

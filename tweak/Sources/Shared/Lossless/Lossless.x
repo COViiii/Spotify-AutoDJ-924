@@ -1,5 +1,5 @@
 // Anchors the playing track's lossless file again whenever the anchor stops holding: a new track, a seek, a resume.
-// Only at normal speed with Karaoke off; anything else leaves Spotify's own sound.
+// Only at normal speed, with Karaoke off and Stage off or changing nothing; anything else leaves Spotify's own sound.
 #import "Core/SGCore.h"
 #import <objc/runtime.h>
 #import "Shared/Player/PlayerState.h"
@@ -13,6 +13,7 @@
 #import "Shared/AutoMix/SGAutoDJSilence.h"
 #import "Shared/Player/SGPlayerAudioContract.h"
 #import "LosslessQuality.h"
+#import "Shared/SpotifyPrefs/SpotifyPrefs.h"
 
 @interface SPTPlayerState (SGMatchedFileOccurrence)
 @property(nonatomic,readonly) id playbackId;
@@ -37,12 +38,16 @@ static BOOL musicAnalysisEnabled(void) {
 
 @implementation SGLosslessCoordinator {
     NSString *_track, *_path;
-    BOOL _busy, _looked, _looking, _nextHas, _nextLooking, _matchedMap;
+    BOOL _busy, _looked, _looking, _nextLooking;
+    BOOL _lowers;   // the quality last asked for, which is set off main
+    NSString *_next, *_nextPath;
+    NSMutableDictionary<NSString *, NSString *> *_refused;   // track -> the file given up on for it, this session
+    BOOL _matchedMap;
     NSDictionary *_provenFile;
     NSUInteger _mapAttempts;
-    NSString *_next;
     NSTimer *_ticker;
     NSDate *_folderChanged;
+    double _folderCheckedAt;
     int _failures;
     uint64_t _gaveUpEpoch;
     double _retryAt;
@@ -54,6 +59,7 @@ static BOOL musicAnalysisEnabled(void) {
     BOOL playing = state.isPlaying && !state.isPaused && (SGHidden(SGKeyLossless) || musicAnalysisEnabled());
     if (playing && !_ticker) {
         _ticker = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [self tick]; }];
+        _ticker.tolerance = 0.2;
     } else if (!playing) {
         [_ticker invalidate];
         _ticker = nil;
@@ -67,27 +73,47 @@ static BOOL musicAnalysisEnabled(void) {
     id upcoming = [future isKindOfClass:NSArray.class] ? [(NSArray *)future firstObject] : nil;
     SPTPlayerTrack *next = [upcoming isKindOfClass:objc_getClass("SPTPlayerTrack")] ? upcoming : nil;
     NSString *nextURI = SGURIString(next.URI);
-    // Again when the folder changes: a file can arrive while the song before plays.
-    NSDate *changed = [NSFileManager.defaultManager attributesOfItemAtPath:SGLosslessStoreDirectory() error:NULL].fileModificationDate;
-    if (!_nextLooking && (![nextURI isEqualToString:_next] || ![changed isEqualToDate:_folderChanged])) {
+    // Again when the next track or folder changes (off main): a file can arrive while the song before plays.
+    BOOL trackChanged = (nextURI != _next && ![nextURI isEqualToString:_next]);
+    double now = CFAbsoluteTimeGetCurrent();
+    if (!_nextLooking && (trackChanged || (nextURI && now - _folderCheckedAt >= 2.5))) {
         _next = nextURI;
-        _folderChanged = changed;
-        _nextHas = NO;
+        _folderCheckedAt = now;
+        if (trackChanged) _nextPath = nil;
         if (nextURI) {
             // Spotify's quality stays as it is until the answer is in; a tick then sets it.
             _nextLooking = YES;
             NSString *title = next.trackTitle ?: @"";
+            // In milliseconds. Without it only a file proven before counts: a title alone can be another song's.
+            id length = next.metadata[@"duration"];
+            double duration = [length respondsToSelector:@selector(doubleValue)] && [length doubleValue] > 0 ? [length doubleValue] / 1000 : 0;
+            NSDate *prevChanged = _folderChanged;
+            NSString *prevPath = _nextPath;
             dispatch_async(sg_storeQueue, ^{
-                BOOL has = SGLosslessStoreHas(nextURI, title);
+                NSDate *changed = [NSFileManager.defaultManager attributesOfItemAtPath:SGLosslessStoreDirectory() error:NULL].fileModificationDate;
+                BOOL sameFolder = !trackChanged && (changed == prevChanged || [changed isEqualToDate:prevChanged]);
+                NSString *path = sameFolder ? prevPath : SGLosslessStoreFile(nextURI, title, duration);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     self->_nextLooking = NO;
-                    self->_nextHas = has;
-                    [self tick];
+                    self->_folderCheckedAt = CFAbsoluteTimeGetCurrent();
+                    if (!sameFolder) self->_folderChanged = changed;
+                    if (nextURI == self->_next || [nextURI isEqualToString:self->_next]) {
+                        self->_nextPath = path;
+                    }
+                    if (!sameFolder || trackChanged) [self tick];
                 });
             });
         }
     }
-    if (!_nextLooking) SGLosslessLowerQuality(_nextHas);
+    // Away from 1x or with Karaoke on no file plays, so Spotify's own sound keeps its quality. With Stage on a file may
+    // play and stop in mid-song, at the first part dragged, so what is heard from there keeps it too.
+    BOOL nextPlays = _nextPath && ![_refused[_next] isEqualToString:_nextPath];
+    BOOL lower = nextPlays && SGPlayerSpeed() == 1 && !SGSingRuns();
+    if (!_nextLooking && (lower != _lowers || lower != SGLosslessQualityLowered())) {
+        _lowers = lower;
+        dispatch_async(SGSpotifyPreferencesQueue(), ^{ SGLosslessLowerQuality(lower); });
+    }
+
 }
 
 // Keep the acoustic proof while analysis is running. Only a successfully persisted map
@@ -135,23 +161,23 @@ static BOOL musicAnalysisEnabled(void) {
                     self->_looked = path || (title.length && duration > 0);
                     // Not looked yet: the next tick looks again, not this one.
                     if (!self->_looked) return;
-                    SGLog(@"lossless: %@ (%.1f s): %@", track, duration, path.lastPathComponent ?: @"no file");
+                    SGLog(@"lossless: %@ (%.1f s): %@", track, duration, path ? [NSString stringWithFormat:@"a .%@ file", path.pathExtension] : @"no file");
                 }
                 [self tick];
             });
         });
     }
+    double now = CFAbsoluteTimeGetCurrent();
     if (replace) [self prepareUpcomingQuality:state];
 
     if (!_path || _busy || SGLosslessPlaying()) return;
     if (!replace && (_matchedMap || !SGPlayerMusicOutput() || !SGPlayerSpeedAllowed() || state.isLoading ||
         state.duration < 4 || state.duration > 900 || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
         NSProcessInfo.processInfo.thermalState>=NSProcessInfoThermalStateSerious)) return;
-    if (!state.isPlaying || state.isPaused || fabs(state.playbackSpeed - 1) > 0.001 || SGSingOn()) return;
+    if (!state.isPlaying || state.isPaused || fabs(state.playbackSpeed - 1) > 0.001 || SGSingChangesSound()) return;
     if (!replace && _provenFile) { [self analyzeProvenFile]; return; }
     uint64_t epoch = SGPlayerSourceEpoch();
     if (_gaveUpEpoch && _gaveUpEpoch == epoch) return;
-    double now = CFAbsoluteTimeGetCurrent();
     if (now < _retryAt) return;
 
     _busy = YES;
@@ -159,18 +185,21 @@ static BOOL musicAnalysisEnabled(void) {
     double hint = SGSingSourcePosition(state);
     double observedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
     BOOL analyzeMusic = musicAnalysisEnabled();
-    NSDictionary *identity = (analyzeMusic || SGFlag(SGKeySingMixVocalActivity,NO)) ? SGSingRecordingFileIdentity(path) : nil;
+    NSDictionary *identity = analyzeMusic ? SGSingRecordingFileIdentity(path) : nil;
     if (!replace) SGAutoDJSilenceInstall();
     id playbackID = identity && [state respondsToSelector:@selector(playbackId)] ? [state.playbackId copy] : nil;
     id uid = identity && [state.track respondsToSelector:@selector(UID)] ? [state.track.UID copy] : nil;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *error;
+        NSString *error = nil;
         NSDictionary *anchored = replace ? SGLosslessAnchor(path, hint, &error) : SGLosslessMatchRecording(path, hint, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
             if (![track isEqualToString:self->_track]) return;
             if (anchored) {
-                if (replace) SGLosslessStoreRemember(track, path);
+                if (replace) {
+                    [self->_refused removeObjectForKey:track];
+                    dispatch_async(sg_storeQueue, ^{ SGLosslessStoreRemember(track, path); });
+                }
                 SPTPlayerState *current = SGPlayerState();
                 double completedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
                 double capturedAt = [anchored[@"captureUptime"] doubleValue];
@@ -189,19 +218,25 @@ static BOOL musicAnalysisEnabled(void) {
                         self->_provenFile=@{@"identity":identity,@"offset":@(offset),@"duration":@(sourceDuration)};
                         [self analyzeProvenFile];
                     }
-                    if (replace) SGSingAnalyzeMatchedRecording(track, path, identity, offset);
                 }
                 if (replace || self->_provenFile) {
                     self->_failures = 0;
-                    SGLog(@"lossless: %@ %@ at %.2f s", replace ? @"playing" : @"matched", path.lastPathComponent, [anchored[@"file_seconds"] doubleValue]);
+                    SGLog(@"lossless: %@ the file at %.2f s", replace ? @"playing" : @"matched", [anchored[@"file_seconds"] doubleValue]);
                     return;
                 }
             }
             self->_retryAt = CFAbsoluteTimeGetCurrent() + kRetrySeconds;
+            // A seek or a pause cut the try short: it says nothing about the file.
+            if (SGPlayerSourceEpoch() != epoch) {
+                SGLog(@"lossless: no anchor, the source changed (%@)", error);
+                return;
+            }
             if (++self->_failures >= kTries) {
                 self->_failures = 0;
                 self->_gaveUpEpoch = SGPlayerSourceEpoch();
-                SGLog(@"lossless: gave up on %@ until the source changes: %@", path.lastPathComponent, error);
+                if (!self->_refused) self->_refused = [NSMutableDictionary dictionary];
+                self->_refused[track] = path;
+                SGLog(@"lossless: gave up on the file until the source changes: %@", error);
             } else {
                 SGLog(@"lossless: no anchor (%@)", error);
             }

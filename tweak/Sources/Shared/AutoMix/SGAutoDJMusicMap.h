@@ -13,4 +13,5 @@ typedef NS_ENUM(NSInteger, SGAutoDJMusicMapRequest) {
 SGAutoDJMusicMapRequest SGAutoDJAnalyzeMatchedMusic(NSString *uri, NSString *path, NSDictionary *fileIdentity,
                                  double sourceMinusFileSeconds, double sourceDuration);
 extern NSNotificationName const SGAutoDJMusicMapDidChangeNotification;
+NSDictionary *_Nullable SGDJMatchedFile(NSString *uri);
 NS_ASSUME_NONNULL_END

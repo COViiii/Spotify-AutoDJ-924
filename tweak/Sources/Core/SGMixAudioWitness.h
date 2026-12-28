@@ -9,6 +9,8 @@ static inline BOOL SGMixAudioWitnessSupportsRate(double rate) { return rate == 4
 void SGMixAudioWitnessStart(void);
 BOOL SGMixAudioWitnessIsArmed(void);
 void SGMixAudioWitnessStop(void);
+// +1 incoming louder, -1 outgoing louder, 0 no recent stable estimate.
+int SGMixAudioWitnessDominance(uint64_t audioEpoch);
 BOOL SGMixAudioWitnessIncomingSolo(uint64_t audioEpoch);
 uint64_t SGMixAudioWitnessConfirmedTicks(uint64_t audioEpoch);
 #if SG_DRIVER

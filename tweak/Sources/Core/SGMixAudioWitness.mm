@@ -32,6 +32,8 @@ uint64_t outputEpoch, nextSourceIdentity;
 double outputRate;
 dispatch_source_t timer;
 uint64_t confirmedTicks, confirmedEpoch, soloIncomingTicks;
+uint64_t dominanceTicks;
+int dominance;
 #if SG_DRIVER
 NSDictionary *snapshot;
 NSMutableArray<NSDictionary *> *history;
@@ -280,6 +282,7 @@ NSDictionary *evaluate(uint64_t token) {
         @"matched":@(overlap), @"sharedLeadMatch":@(leadAgreement), @"sharedLeadSeconds":@(sharedLead),
         @"coherentFit":@(coherentFit), @"quietAlignedFit":@(quietAlignedFit || quietPickup || filteredPickup),
         @"sourceLeads":primary<secondary ? @[@(lead.leadSeconds), @(second.leadSeconds)] : @[@(second.leadSeconds), @(lead.leadSeconds)],
+        @"primarySource":@(decks[primary].identity), @"primaryContribution":@(lead.explained),
         @"primaryCorrelation":@(lead.corr), @"primaryMargin":@(lead.margin),
         @"secondCorrelation":@(second.corr), @"secondMargin":@(second.margin),
         @"secondContribution":@(secondContribution), @"audioEpoch":@(epoch),
@@ -352,7 +355,10 @@ void SGMixAudioWitnessStart(void) {
         history=[NSMutableArray array];
         snapshot=nil;
 #endif
-        confirmedTicks=confirmedEpoch=soloIncomingTicks=0;
+        confirmedTicks=confirmedEpoch=soloIncomingTicks=dominanceTicks=0;
+        dominance=0;
+        __block int lastDirection=0;
+        __block uint64_t lastDirectionTicks=0;
         const auto token=++generation;
         armed.store(true,std::memory_order_release);
         lock.clear(std::memory_order_release);
@@ -433,6 +439,8 @@ void SGMixAudioWitnessStart(void) {
                         if (soloEpoch!=epoch) {
                             outgoingSource=incomingSource=previousSolo=previousSoloTicks=soloIncomingTicks=0;
                             soloEpoch=epoch;
+                            dominanceTicks=lastDirectionTicks=0;
+                            dominance=lastDirection=0;
                         }
                         uint64_t solo=[result[@"soloSource"] unsignedLongLongValue];
                         bool sustained=solo && solo==previousSolo && ticks>previousSoloTicks &&
@@ -442,6 +450,22 @@ void SGMixAudioWitnessStart(void) {
                         if (confirmed && outgoingSource && [sourceIDs containsObject:@(outgoingSource)]) {
                             for (NSNumber *source in sourceIDs)
                                 if (source.unsignedLongLongValue!=outgoingSource) incomingSource=source.unsignedLongLongValue;
+                        }
+                        // Compare the two estimated contributions to the actual output,
+                        // not the gain instructions or the source decoder levels.
+                        if (confirmed && outgoingSource && incomingSource &&
+                            [sourceIDs containsObject:@(incomingSource)] && [sourceIDs containsObject:@(outgoingSource)]) {
+                            uint64_t lead=[result[@"primarySource"] unsignedLongLongValue];
+                            float primary=[result[@"primaryContribution"] floatValue];
+                            float secondary=[result[@"secondContribution"] floatValue];
+                            double gap=ticks>lastDirectionTicks ? seconds(ticks-lastDirectionTicks) : 0;
+                            int direction=primary>secondary*1.08f ? (lead==incomingSource ? 1 : -1) : 0;
+                            if (direction && direction==lastDirection && gap>=.075 && gap<=.30) {
+                                dominance=direction;
+                                dominanceTicks=ticks;
+                            }
+                            lastDirection=direction;
+                            lastDirectionTicks=ticks;
                         }
                         if (sustained && solo==incomingSource && confirmedEpoch==epoch) soloIncomingTicks=ticks;
                         previousSolo=solo;
@@ -466,6 +490,16 @@ void SGMixAudioWitnessStop(void) {
         armed.store(false,std::memory_order_release);
         if (timer) dispatch_source_cancel(timer);
         timer=nil;
+    }
+}
+
+int SGMixAudioWitnessDominance(uint64_t audioEpoch) {
+    @synchronized (NSProcessInfo.processInfo) {
+        uint64_t now=mach_absolute_time();
+        if (!audioEpoch || audioEpoch!=confirmedEpoch || !armed.load(std::memory_order_acquire) ||
+            latestOutputEpoch.load(std::memory_order_acquire)!=audioEpoch || !dominanceTicks ||
+            dominanceTicks>now || seconds(now-dominanceTicks)>.40 || soloIncomingTicks>confirmedTicks) return 0;
+        return dominance;
     }
 }
 

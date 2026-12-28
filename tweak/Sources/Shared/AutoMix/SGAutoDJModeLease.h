@@ -81,6 +81,8 @@ typedef NS_ENUM(NSInteger, SGAutoDJModeLeaseOutcome) {
 - (NSArray<NSDictionary *> *)ownedTrackIdentities;
 - (BOOL)hasConfirmedPublicationForOwnedTrack:(NSDictionary *)track;
 // Only after a fresh native queue proves the exact upcoming occurrence was removed.
+- (BOOL)canReleaseUnappliedOutgoing:(NSDictionary *)track operation:(NSNumber *)token;
+- (BOOL)releaseUnappliedOutgoing:(NSDictionary *)track operation:(NSNumber *)token;
 - (BOOL)retireRemovedTrack:(NSDictionary *)track;
 // Register A's mode before submitting its recipe. Returns an outcome token for a new
 // absent->auto registration, nil/no error if borrowed/already owned, nil/error on veto.

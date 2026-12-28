@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJNativeDefaultSpeedWitness.hpp"
 namespace gate_occurrence_draft {
 using Read=bool(*)(uintptr_t,void*,size_t); // integration MUST NOT throw
@@ -129,19 +130,20 @@ struct CurrentIdentityProof {
   controllerURIKnown&&controllerURIMatches;}
 };
 inline CurrentIdentityProof proveCurrentIdentity(const CurrentIdentityBinding&b,Read read,ControlRead control)noexcept{
+ const auto layout = sg_autodj_profile::processSessionLayout();
  CurrentIdentityProof out;Reader r{read};const uint64_t before=control?control():0;
- if(!before||before!=b.controlRevision||!b.session||b.session%8||b.session>UINTPTR_MAX-0x1688||
+ if(!before||before!=b.controlRevision||!b.session||b.session%8||b.session>UINTPTR_MAX-layout.sessionIDOffset||
     !b.controller||b.controller%8||b.controller>UINTPTR_MAX-0x498||!b.sessionID||!b.sessionIDBytes||b.sessionIDBytes>1024||
     !b.expectedContextURI||!b.expectedContextURIBytes||b.expectedContextURIBytes>1024||!b.uri||!b.uid||!b.uidBytes||b.uidBytes>1024)return out;
  auto finish=[&]()noexcept{out.reads=r.count;const uint64_t after=control?control():0;out.controlStable=before==b.controlRevision&&after==before;return out;};
- out.sessionIDMatches=r.string(b.session+0x1688,b.sessionID,b.sessionIDBytes,out.sessionIDKnown);
+ out.sessionIDMatches=r.string(b.session+layout.sessionIDOffset,b.sessionID,b.sessionIDBytes,out.sessionIDKnown);
  if(!out.sessionIDKnown||!out.sessionIDMatches)return finish();
- out.contextURIMatches=r.string(b.session+0x1088,b.expectedContextURI,b.expectedContextURIBytes,out.contextURIKnown);
+ out.contextURIMatches=r.string(b.session+layout.contextOffset,b.expectedContextURI,b.expectedContextURIBytes,out.contextURIKnown);
  if(!out.contextURIKnown||!out.contextURIMatches)return finish();
- uint8_t present=0;if(!r.get(b.session+0x948,0,&present,1)||present>1)return finish();
+ uint8_t present=0;if(!r.get(b.session+layout.currentPresentOffset,0,&present,1)||present>1)return finish();
  out.currentPresenceKnown=true;out.currentPresent=present==1;if(!out.currentPresent)return finish();
- out.currentURIMatches=r.string(b.session+0x4D8,b.uri,36,out.currentURIKnown);
- out.currentUIDMatches=r.string(b.session+0x4F0,b.uid,b.uidBytes,out.currentUIDKnown);
+ out.currentURIMatches=r.string(b.session+layout.currentSourceOffset,b.uri,36,out.currentURIKnown);
+ out.currentUIDMatches=r.string(b.session+layout.currentSourceOffset+0x18,b.uid,b.uidBytes,out.currentUIDKnown);
  if(!out.currentURIKnown||!out.currentURIMatches||!out.currentUIDKnown||!out.currentUIDMatches)return finish();
  out.controllerURIMatches=r.string(b.controller+0x480,b.uri,36,out.controllerURIKnown);
  return finish();
@@ -152,20 +154,21 @@ inline bool cleanupCurrentFallbackEligible(bool cleanup,bool hasHeldCoreWork,boo
 inline FirstForwardProof proveFirstForward(const Binding&b,Read read,ControlRead control,uintptr_t*matchedSource=nullptr,
                                           bool inspectQueueWhenCacheUnbound=false)noexcept {
  if(matchedSource)*matchedSource=0;
+ const auto layout = sg_autodj_profile::processSessionLayout();
  FirstForwardProof out;Reader r{read};const uint64_t before=control?control():0;
  if(!before||before!=b.controlRevision||!b.nativeImageVerified||!b.onCore||!b.heldSessionVerified||
-    !b.session||b.session%8||b.session>UINTPTR_MAX-0x16A0||!b.controller||b.controller%8||b.controller>UINTPTR_MAX-0x498||
+    !b.session||b.session%8||b.session>UINTPTR_MAX-(layout.sessionIDOffset+0x18)||!b.controller||b.controller%8||b.controller>UINTPTR_MAX-0x498||
     !b.sessionID||!b.sessionIDBytes||b.sessionIDBytes>1024||!b.expectedContextURI||!b.expectedContextURIBytes||
     b.expectedContextURIBytes>1024||!b.uriA||!b.uidA||!b.uidABytes||b.uidABytes>1024||!b.uriB||!b.uidB||
     !b.uidBBytes||b.uidBBytes>1024)return out;
  auto finish=[&]()noexcept{out.reads=r.count;const uint64_t after=control?control():0;
   out.controlStable=before==b.controlRevision&&after==before;return out;};
  const uintptr_t state=b.session+0x18;
- out.sessionIDMatches=r.string(b.session+0x1688,b.sessionID,b.sessionIDBytes,out.sessionIDKnown);
+ out.sessionIDMatches=r.string(b.session+layout.sessionIDOffset,b.sessionID,b.sessionIDBytes,out.sessionIDKnown);
  if(!out.sessionIDKnown||!out.sessionIDMatches)return finish();
- out.contextURIMatches=r.string(b.session+0x1088,b.expectedContextURI,b.expectedContextURIBytes,out.contextURIKnown);
+ out.contextURIMatches=r.string(b.session+layout.contextOffset,b.expectedContextURI,b.expectedContextURIBytes,out.contextURIKnown);
  if(!out.contextURIKnown||!out.contextURIMatches)return finish();
- uint8_t present=0;if(!r.get(state,0x930,&present,1)||present>1)return finish();
+ uint8_t present=0;if(!r.get(state,layout.currentPresentInState,&present,1)||present>1)return finish();
  out.currentPresenceKnown=true;out.currentPresent=present==1;if(!out.currentPresent)return finish();
  out.currentURIMatches=r.string(state+0x4C0,b.uriA,36,out.currentURIKnown);
  out.currentUIDMatches=r.string(state+0x4D8,b.uidA,b.uidABytes,out.currentUIDKnown);
@@ -174,13 +177,13 @@ inline FirstForwardProof proveFirstForward(const Binding&b,Read read,ControlRead
  if((!out.controllerURIKnown||!out.controllerURIMatches)&&!inspectQueueWhenCacheUnbound)return finish();
  // The same occurrence cannot be both current A and incoming B.
  if(b.uidABytes==b.uidBBytes&&!std::memcmp(b.uidA,b.uidB,b.uidABytes)&&!std::memcmp(b.uriA,b.uriB,36))return finish();
- const uintptr_t deque=state+0xDE8;uintptr_t map=0,block=0;uint64_t count=0,start=0;
+ const uintptr_t deque=state+layout.forwardDequeInState;uintptr_t map=0,block=0;uint64_t count=0,start=0;
  if(!r.get(deque,0x28,&count,8)||!r.get(deque,0x20,&start,8)||!r.get(deque,8,&map,8)||
     !count||count>256||start>65535||!map||map%8)return finish();
  out.dequeCount=count;
  const uint64_t slot=start>>4;if(slot>UINTPTR_MAX/8||map>UINTPTR_MAX-slot*8)return finish();
  if(!r.get(map,static_cast<size_t>(slot*8),&block,8)||!block||block%8)return finish();
- const size_t row=static_cast<size_t>((start&15)*0x470);
+ const size_t row=static_cast<size_t>((start&15)*layout.sourceStride);
  if(block>UINTPTR_MAX-row-0x90)return finish();const uintptr_t source=block+row;
  out.incomingURIMatches=r.string(source,b.uriB,36,out.incomingURIKnown);
  out.incomingUIDMatches=r.string(source+0x18,b.uidB,b.uidBBytes,out.incomingUIDKnown);

@@ -1,0 +1,37 @@
+*.ipa
+*.mobileprovision
+*.p12
+.DS_Store
+.signing.env
+Developer/
+Distribution/
+Password*.txt
+__pycache__/
+out/
+trees/*.txt
+tweak/.theos/
+tweak/obj/
+tweak/packages/
+tweak/Sources/Shared/Flags/SGFlagList.m
+tweak/Sources/App/Onboarding/SGWhatsNewNotes.h
+tweak/Sources/App/About/SGBuildStamp.h
+/trees/continuous
+/trees/clean
+harness/**/build/
+vendor/*/build/
+# Pixie's host-test runs (vendor/vitrine-pixie/NativeDownloads/tools/test.py)
+vendor/*/outputs/
+/video
+
+# Local research and clean-room specs, kept with the repo but never published.
+notes/
+
+# zsign's signature cache, from signing out/quick/ in place
+.zsign_cache/
+.phone.env
+.claude/worktrees/
+*.bak.*
+
+# The Vitrine Haptics add-on build (addons/haptics)
+addons/haptics/.theos/
+addons/haptics/packages/

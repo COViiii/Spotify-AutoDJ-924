@@ -1,4 +1,5 @@
 #pragma once
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJLiveCurrentRecipe.hpp"
 namespace sg_current_refresh_draft {
 using Read=gate_occurrence_draft::Read;
@@ -83,11 +84,12 @@ inline Evidence Capture(const OwnerProof&p,const Expected&expected,Action action
   out.proposedCallGuardPassed=mutatingAction&&out.ownerQualified&&out.currentMatches&&out.cachedURIMatches&&out.flagsCompatible&&out.removedEmpty&&out.backendFalse&&out.nonceAbsent&&out.liveFieldsMatch&&out.cachedRecipesMatch&&out.defaultSpeedCompatible&&out.controlMatches&&consumedProofOK;
   out.observationOwnerQualified=action==Action::Observe&&out.currentMatches&&out.cachedURIMatches&&out.controlMatches;
   if(!out.proposedCallGuardPassed&& !out.observationOwnerQualified)out.actualSource=0;return out;};
+ const auto layout = sg_autodj_profile::processSessionLayout();
  if((action!=Action::Publish&&action!=Action::Cleanup&&action!=Action::Observe
 #if SG_DRIVER
     &&action!=Action::ConsumedDiagnostic
 #endif
-    )||!read||!before||before!=p.controlRevision||!p.nativeImageVerified||(action!=Action::Observe&&!p.originalC0Verified)||!p.onCore||!p.ownerHeld||!p.session||p.session%8||p.session>UINTPTR_MAX-0x16A0||!p.controller||p.controller%8||p.controller>UINTPTR_MAX-0x79C||!p.sid||!p.contextURI||!p.currentURI||!p.currentUID||!p.sidBytes||p.sidBytes>1024||!p.contextBytes||p.contextBytes>1024||p.currentURIBytes!=36||!p.currentUIDBytes||p.currentUIDBytes>1024||!detail::inputText(expected.liveRecipe,4096)||!detail::inputText(expected.liveMode,128)||!detail::inputText(expected.liveSpeed,128))return done();
+    )||!read||!before||before!=p.controlRevision||!p.nativeImageVerified||(action!=Action::Observe&&!p.originalC0Verified)||!p.onCore||!p.ownerHeld||!p.session||p.session%8||p.session>UINTPTR_MAX-(layout.sessionIDOffset+0x18)||!p.controller||p.controller%8||p.controller>UINTPTR_MAX-0x79C||!p.sid||!p.contextURI||!p.currentURI||!p.currentUID||!p.sidBytes||p.sidBytes>1024||!p.contextBytes||p.contextBytes>1024||p.currentURIBytes!=36||!p.currentUIDBytes||p.currentUIDBytes>1024||!detail::inputText(expected.liveRecipe,4096)||!detail::inputText(expected.liveMode,128)||!detail::inputText(expected.liveSpeed,128))return done();
  if(std::memcmp(p.currentURI,"spotify:track:",14))return done();for(size_t i=14;i<36;++i){char c=p.currentURI[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')))return done();}
  if(action==Action::Publish && (!expected.liveRecipe.present||!expected.liveRecipe.count||!expected.liveMode.present||expected.liveMode.count!=4||std::memcmp(expected.liveMode.bytes,"auto",4)))return done();
 #if SG_DRIVER
@@ -97,9 +99,9 @@ inline Evidence Capture(const OwnerProof&p,const Expected&expected,Action action
  if(expected.liveSpeed.present&&expected.liveSpeed.count)return done();
  if(action==Action::Cleanup&&(!expected.priorOwnedAttemptRecorded||!expected.conditionalMetadataCleanupComplete||!expected.priorOwnedRecipe||!expected.priorOwnedRecipeBytes||expected.priorOwnedRecipeBytes>4096||std::memchr(expected.priorOwnedRecipe,0,expected.priorOwnedRecipeBytes)))return done();
  out.ownerQualified=true;uint8_t present=0;
- if(!r.get(p.session+0x948,&present,1)||present!=1)return done();
- const uintptr_t source=p.session+0x4D8;
- if(!detail::matches(r,p.session+0x1688,p.sid,p.sidBytes)||!detail::matches(r,p.session+0x1088,p.contextURI,p.contextBytes)||!detail::matches(r,source,p.currentURI,36)||!detail::matches(r,source+24,p.currentUID,p.currentUIDBytes))return done();
+ if(!r.get(p.session+layout.currentPresentOffset,&present,1)||present!=1)return done();
+ const uintptr_t source=p.session+layout.currentSourceOffset;
+ if(!detail::matches(r,p.session+layout.sessionIDOffset,p.sid,p.sidBytes)||!detail::matches(r,p.session+layout.contextOffset,p.contextURI,p.contextBytes)||!detail::matches(r,source,p.currentURI,36)||!detail::matches(r,source+24,p.currentUID,p.currentUIDBytes))return done();
  out.currentMatches=true;out.actualSource=source;
  out.cachedURIMatches=detail::matches(r,p.controller+0x480,p.currentURI,36);if(!out.cachedURIMatches)return done();
  // Observe is strictly read-only. Once the exact held owner, control epoch,

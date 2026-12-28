@@ -30,12 +30,13 @@ bool refreshMapMatches(uintptr_t source,const RefreshMap&m){
 // Conservative first-forward-record subset, NOT a claim about native selection.
 bool refreshProposedNextMatches(uintptr_t session,const CurrentRefreshCandidate&c,uintptr_t*matchedSource=nullptr){
  if(matchedSource)*matchedSource=0;
- if(session>UINTPTR_MAX-0x18-0xDE8-0x30)return false;
- const uintptr_t deque=session+0x18+0xDE8;RefreshReader r;uint64_t count=0,start=0;uintptr_t map=0,block=0;
+ const auto layout=sg_autodj_profile::processSessionLayout();
+ if(session>UINTPTR_MAX-0x18-layout.forwardDequeInState-0x30)return false;
+ const uintptr_t deque=session+0x18+layout.forwardDequeInState;RefreshReader r;uint64_t count=0,start=0;uintptr_t map=0,block=0;
  if(!r.read(deque+0x28,&count,8)||!r.read(deque+0x20,&start,8)||!r.read(deque+8,&map,8)||
     !count||count>256||start>65535||!map||map%8||map>UINTPTR_MAX-(start>>4)*8)return false;
  if(!r.read(map+(start>>4)*8,&block,8)||!block||block%8)return false;
- const size_t offset=(start&15)*0x470;if(block>UINTPTR_MAX-offset-0x470)return false;
+ const size_t offset=(start&15)*layout.sourceStride;if(block>UINTPTR_MAX-offset-layout.sourceStride)return false;
  const uintptr_t source=block+offset;uint64_t removed=0,blocked=0;
  const bool identity=r.text(source,c.nextURI,1024)&&r.text(source+0x18,c.nextUID,1024)&&
   r.read(source+0x70,&removed,8)&&removed==0&&r.read(source+0x88,&blocked,8)&&blocked==0;
@@ -251,10 +252,11 @@ bool refreshControllerWitnessRead(uintptr_t address,void*output,size_t count,voi
  if(!s.image||!s.image->verified||!s.controller||s.controller>UINTPTR_MAX-0x6AC)return false;
  // Exact scalar allowlist shared with the read-only provenance witness.
  bool allowed=address>=s.controller&&sg_controller_witness::scalarReadAllowed(address-s.controller,count);
- const uintptr_t table=s.image->address(0x10CA41820);
+ const auto &ad=s.image->addr();
+ const uintptr_t table=s.image->address(ad.controller);
  for(uintptr_t offset:{uintptr_t(0x38),uintptr_t(0xC0),uintptr_t(0x88)})
   if(address==table+offset&&count==8&&s.image->contains(address,count,false))allowed=true;
- for(uintptr_t entry:{uintptr_t(0x103AEFD7C),uintptr_t(0x102200B14),uintptr_t(0x10697FC20)})
+ for(uintptr_t entry:{ad.controllerUpdate38,ad.controllerSourceC0,ad.controllerConfig88})
   if(address==s.image->address(entry)&&count==8&&s.image->contains(address,count,true))allowed=true;
  if(!allowed||!refreshVM(address,output,count))return false;
  if(count==8&&(address==table+0x38||address==table+0xC0)){
@@ -263,7 +265,7 @@ bool refreshControllerWitnessRead(uintptr_t address,void*output,size_t count,voi
  return true;
 }
 NSDictionary *refreshControllerModes(const Image&image,uintptr_t controller,const CurrentRefreshCandidate&c,bool occurrenceBound){
- sg_controller_witness::Proof proof;proof.imageBase=image.base;std::memcpy(proof.uuid,kUUID,16);
+ sg_controller_witness::Proof proof;proof.imageBase=image.base;std::memcpy(proof.uuid,image.uuid,16);
  proof.coreOwnerHeld=true;proof.expectedSessionMatches=occurrenceBound;
  RefreshControllerReadScope scope{&image,controller};
  const auto observed=sg_controller_witness::captureForOccurrence(proof,controller,refreshControllerWitnessRead,&scope,
@@ -339,15 +341,16 @@ void refreshReceiptPublishFlags(){refreshReceiptActive.store(currentRefreshRecei
  refreshReceiptUnknown.store(currentRefreshReceipt&&currentRefreshReceipt->unknown,std::memory_order_release);
  refreshReceiptApplied.store(currentRefreshReceipt&&currentRefreshReceipt->applied,std::memory_order_release);}
 bool refreshLayout(const Image&image,uintptr_t session,uintptr_t table,uintptr_t controller,uintptr_t&original){
- if(session>UINTPTR_MAX-0x25A0||controller>UINTPTR_MAX-0x79C||!image.contains(table,0xC8,false))return false;
- const uintptr_t offs[2]={0xB8,0xC0},entries[2]={0x1082FFD3C,0x100E5AA7C};
- const uint32_t code[2][3]={{0x91006000,0xD65F03C0,0},{0x52821108,0x8B080000,0xD65F03C0}};const size_t sizes[2]={8,12};
+ const auto &ad=image.addr();const auto layout=image.layout();
+ if(session>UINTPTR_MAX-(layout.publisherOffset+0x20)||controller>UINTPTR_MAX-0x79C||!image.contains(table,0xC8,false))return false;
+ const uintptr_t offs[2]={0xB8,0xC0},entries[2]={ad.sessionSlotB8,ad.sessionSlotC0};
+ const uint32_t code[2][3]={{0x91006000,0xD65F03C0,0},{ad.sessionSlotC0Code[0],ad.sessionSlotC0Code[1],ad.sessionSlotC0Code[2]}};const size_t sizes[2]={8,12};
  for(size_t i=0;i<2;++i){uintptr_t entry=0;std::memcpy(&entry,reinterpret_cast<const void*>(table+offs[i]),8);
   if(entry!=image.address(entries[i])||!image.contains(entry,sizes[i],true)||std::memcmp(reinterpret_cast<const void*>(entry),code[i],sizes[i]))return false;}
- uintptr_t vt=0,entry=0;if(!refreshVM(controller,&vt,8)||vt!=image.address(0x10CA41820)||!image.contains(vt+0xC0,8,false)||!refreshVM(vt+0xC0,&entry,8))return false;
+ uintptr_t vt=0,entry=0;if(!refreshVM(controller,&vt,8)||vt!=image.address(ad.controller)||!image.contains(vt+0xC0,8,false)||!refreshVM(vt+0xC0,&entry,8))return false;
  original=unwrapCalculator(vt,entry);
  const uint32_t prefix[4]={0xD102C3FF,0xA9075FF8,0xA90857F6,0xA9094FF4};
- return original==image.address(0x102200B14)&&image.contains(original,sizeof(prefix),true)&&!std::memcmp(reinterpret_cast<const void*>(original),prefix,sizeof(prefix));
+ return original==image.address(ad.controllerSourceC0)&&image.contains(original,sizeof(prefix),true)&&!std::memcmp(reinterpret_cast<const void*>(original),prefix,sizeof(prefix));
 }
 // A terminal result is fresh evidence, not permanent permission. Retaining only
 // its immutable receipt allows re-observation after a Core-to-Main identity race.
@@ -356,10 +359,11 @@ void refreshRetireReceipt(){
  refreshReceiptPublishFlags();
 }
 bool refreshEndedCurrentSourceBound(uintptr_t session,const CurrentRefreshCandidate&c){
- if(!session||session%8||session>UINTPTR_MAX-0x16A0)return false;
- RefreshReader rr;uint8_t present=0;const uintptr_t source=session+0x4D8;
- return refreshVM(session+0x948,&present,1)&&present==1&&
-  rr.text(session+0x1688,c.sid,1024)&&rr.text(session+0x1088,c.context,1024)&&
+ const auto layout=sg_autodj_profile::processSessionLayout();
+ if(!session||session%8||session>UINTPTR_MAX-(layout.sessionIDOffset+0x18))return false;
+ RefreshReader rr;uint8_t present=0;const uintptr_t source=session+layout.currentSourceOffset;
+ return refreshVM(session+layout.currentPresentOffset,&present,1)&&present==1&&
+  rr.text(session+layout.sessionIDOffset,c.sid,1024)&&rr.text(session+layout.contextOffset,c.context,1024)&&
   rr.text(source,c.uri,1024)&&rr.text(source+0x18,c.uid,1024);
 }
 NSDictionary *refreshEndedCleanup(const CurrentRefreshCandidate&c,const CurrentRefreshReceipt&r,

@@ -109,18 +109,6 @@ static void takeDown(UIView *view) {
 - (void)load { SGAdBlockCountOne(@"Upsell services"); }
 %end
 
-%end
-
-%group PromotionalBanners
-
-// Campaigns such as the Offline Backup promotion use the top messaging banner.
-%hook _TtC37Messaging_ClientMessagingPlatformImpl33ClientMessagingPlatformBannerView
-- (void)didMoveToSuperview {
-    %orig;
-    takeDown((UIView *)self);
-}
-%end
-
 %hook _TtC13Upsells_UIKit29SelfLoadingUpsellBannerUIView
 - (void)didMoveToSuperview {
     %orig;
@@ -131,7 +119,6 @@ static void takeDown(UIView *view) {
 %end
 
 %ctor {
-    %init(PromotionalBanners);
     if (SGHidden(SGKeyHideAds)) {
         %init(Ads);
         SGRequireClasses(@[
@@ -164,6 +151,7 @@ static void takeDown(UIView *view) {
             @"_TtC28Jam_FreeHostedJamsUpsellImpl31FreeHostedJamsUpsellServiceImpl",
             @"_TtC30Jam_FreeUserSkipUpsellPageImpl29FreeUserSkipUpsellPageService",
             @"_TtC38Jam_FreeUserShuffleUpsellSheetPageImpl37FreeUserShuffleUpsellSheetPageService",
+            @"_TtC13Upsells_UIKit29SelfLoadingUpsellBannerUIView",
         ]);
     }
 }

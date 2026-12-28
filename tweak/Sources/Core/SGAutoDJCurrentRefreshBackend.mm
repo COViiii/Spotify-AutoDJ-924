@@ -1,4 +1,5 @@
 #import "SGAutoDJCurrentRefreshBackend.h"
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJMachOImageRange.hpp"
 #include "SGAutoDJControllerWitness.hpp"
 #include "SGAutoDJCurrentRefreshReceipt.hpp"
@@ -25,8 +26,36 @@
 
 namespace {
 constexpr uintptr_t kBase=0x100000000;
-constexpr uint8_t kUUID[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
-constexpr uintptr_t kPublisher=0x10CA899F8,kController=0x10CA41820;
+struct RefreshAddresses {
+ uintptr_t publisher, controller, sessionTable;
+ uintptr_t controllerUpdate38, controllerSourceC0, controllerConfig88;
+ uintptr_t sessionSlotB8, sessionSlotC0;
+ uint32_t sessionSlotC0Code[3];
+ uintptr_t metadataGetter, publisherUpdate38, publisherViewAndCall;
+ uintptr_t parseAudio, destroyAudio, buildOrCopySource, destroySource;
+ uintptr_t metadataCreate, metadataMove, metadataDestroy;
+ uint32_t publisherViewWords[13];
+};
+constexpr RefreshAddresses kRefresh9190 = {
+ 0x10CA899F8, 0x10CA41820, 0x10CA518E0,
+ 0x103AEFD7C, 0x102200B14, 0x10697FC20,
+ 0x1082FFD3C, 0x100E5AA7C,
+ {0x52821108, 0x8B080000, 0xD65F03C0},
+ 0x10715ECE4, 0x102C019FC, 0x102C01AA0,
+ 0x10354FB34, 0x1040235D4, 0x107D8471C, 0x1046954FC,
+ 0, 0, 0,
+ {0xF94003E8,0x9136E109,0x9113010A,0xA902ABE9,0xB9003BF9,0x9137A108,0xA9042BE8,0xB90053FF,0x95BB8C0A,0xF9401D08,0x910003E1,0xD63F0100,0x910042C0}
+};
+constexpr RefreshAddresses kRefresh924 = {
+ 0x10DDB49A8, 0x10DD4ECC8, 0x10DD5CE58,
+ 0x1080E4768, 0x107534E94, 0x1059594A4,
+ 0x109019D04, 0x10908E7AC,
+ {0x52822A08, 0x8B080000, 0xD65F03C0},
+ 0x1007ACF44, 0x106BC4B44, 0x106BC4BE8,
+ 0x10807B700, 0x10585C820, 0x106AE9D74, 0x1007D82B4,
+ 0x105D7AE44, 0x108D0E204, 0x1059AF5E8,
+ {0xF94003E8,0x913A0109,0x9113010A,0xA902ABE9,0xB9003BF9,0x913AC108,0xA9042BE8,0xB90053FF,0x94FB2B79,0xF9401D08,0x910003E1,0xD63F0100,0x910042C0}
+};
 bool canonicalTrackURI(const std::string&uri){if(uri.size()!=36||uri.compare(0,14,"spotify:track:"))return false;for(size_t i=14;i<36;++i){const unsigned char c=uri[i];if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z')))return false;}return true;}
 uintptr_t unwrapCalculator(uintptr_t table,uintptr_t entry){
 #if SG_DRIVER
@@ -37,7 +66,10 @@ uintptr_t unwrapCalculator(uintptr_t table,uintptr_t entry){
 #endif
 }
 struct Image {
- uintptr_t base=0;const mach_header_64*header=nullptr;bool valid=false,verified=false;
+ uintptr_t base=0;const mach_header_64*header=nullptr;bool valid=false,verified=false,is924=false;
+ uint8_t uuid[16]={};
+ const RefreshAddresses &addr()const{return is924 ? kRefresh924 : kRefresh9190;}
+ sg_autodj_profile::SessionLayout layout()const{return sg_autodj_profile::sessionLayout(is924);}
  uintptr_t address(uintptr_t preferred)const{return base+preferred-kBase;}
  bool contains(uintptr_t p,size_t n,bool executable=false)const{
   if(!valid||!header||!n||p>UINTPTR_MAX-n)return false;
@@ -53,27 +85,28 @@ struct Image {
 };
 Image currentImage(){Image out;auto*h=_dyld_get_image_header(0);if(!h||h->magic!=MH_MAGIC_64||h->ncmds>512||h->sizeofcmds>65536)return out;
  out.header=reinterpret_cast<const mach_header_64*>(h);out.base=reinterpret_cast<uintptr_t>(h);
- const uint8_t*p=reinterpret_cast<const uint8_t*>(out.header+1);size_t rem=h->sizeofcmds;bool uuid=false,text=false;
+ const uint8_t*p=reinterpret_cast<const uint8_t*>(out.header+1);size_t rem=h->sizeofcmds;sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;bool text=false;
  for(uint32_t i=0;i<h->ncmds;++i){if(rem<sizeof(load_command))return Image{};auto*c=reinterpret_cast<const load_command*>(p);
   if(c->cmdsize<sizeof(load_command)||c->cmdsize>rem)return Image{};
-  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return Image{};uuid=!std::memcmp(reinterpret_cast<const uuid_command*>(p)->uuid,kUUID,16);}
+  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return Image{};const auto*u=reinterpret_cast<const uuid_command*>(p)->uuid;kind=sg_autodj_profile::kindForUUID(u);if(kind!=sg_autodj_profile::Kind::Unknown)std::memcpy(out.uuid,u,16);}
   if(c->cmd==LC_SEGMENT_64){if(c->cmdsize<sizeof(segment_command_64))return Image{};auto*s=reinterpret_cast<const segment_command_64*>(p);
    if(!std::strncmp(s->segname,"__TEXT",16)){if(s->vmaddr!=kBase)return Image{};text=true;}}
   p+=c->cmdsize;rem-=c->cmdsize;
- }out.valid=uuid&&text;out.verified=out.valid;return out;
+ }out.is924=(kind==sg_autodj_profile::Kind::Spotify924);out.valid=(kind!=sg_autodj_profile::Kind::Unknown)&&text;out.verified=out.valid;return out;
 }
 struct ControllerReadScope{const Image*image;uintptr_t controller;};
 bool controllerRead(uintptr_t address,void*output,size_t count,void*opaque)noexcept{
  if(!opaque||!output||!count||count>8)return false;const auto&s=*static_cast<const ControllerReadScope*>(opaque);
  if(!s.image||!s.image->valid||!s.controller||address>UINTPTR_MAX-count)return false;
+ const auto &ad=s.image->addr();
  const uintptr_t offsets[]={0,0x478,0x508,0x570,0x5D8,0x68F,0x680,0x6A7,0x698,0x6AB,0x6AC};
  const size_t sizes[]={8,1,4,4,4,1,8,1,8,1,1};bool allowed=false;
  if(s.controller<=UINTPTR_MAX-0x6A8)for(size_t i=0;i<sizeof(offsets)/sizeof(offsets[0]);++i)
   if(address==s.controller+offsets[i]&&count==sizes[i])allowed=true;
- const uintptr_t table=s.image->address(kController);
+ const uintptr_t table=s.image->address(ad.controller);
  for(uintptr_t offset:{uintptr_t(0x38),uintptr_t(0xC0),uintptr_t(0x88)})
   if(address==table+offset&&count==8&&s.image->contains(address,count,false))allowed=true;
- for(uintptr_t entry:{uintptr_t(0x103AEFD7C),uintptr_t(0x102200B14),uintptr_t(0x10697FC20)})
+ for(uintptr_t entry:{ad.controllerUpdate38,ad.controllerSourceC0,ad.controllerConfig88})
   if(address==s.image->address(entry)&&count==8&&s.image->contains(address,count,true))allowed=true;
  if(!allowed)return false;std::memcpy(output,reinterpret_cast<const void*>(address),count);
  // Same known diagnostic-wrapper normalization as the existing provenance
@@ -84,7 +117,7 @@ bool controllerRead(uintptr_t address,void*output,size_t count,void*opaque)noexc
  return true;
 }
 bool controllerUsable(const Image&i,uintptr_t controller){
- sg_controller_witness::Proof p;p.imageBase=i.base;std::memcpy(p.uuid,kUUID,sizeof(kUUID));p.coreOwnerHeld=true;p.expectedSessionMatches=true;
+ sg_controller_witness::Proof p;p.imageBase=i.base;std::memcpy(p.uuid,i.uuid,sizeof(i.uuid));p.coreOwnerHeld=true;p.expectedSessionMatches=true;
  ControllerReadScope scope{&i,controller};return sg_controller_witness::capture(p,controller,controllerRead,&scope).identityVerified;
 }
 bool nativeChild(uintptr_t child,const Image&i,uintptr_t&table){
@@ -285,13 +318,15 @@ NSDictionary *backendResult(NSDictionary*answer){
 
 BOOL SGAutoDJCurrentRefreshDiscoverHeldController(uintptr_t session,uintptr_t*outController){
  if(outController)*outController=0;
- const Image image=currentImage();if(!image.valid||!session||session%8||session>UINTPTR_MAX-0x2588)return NO;
+ const Image image=currentImage();if(!image.valid)return NO;
+ const auto &ad=image.addr();const auto layout=image.layout();
+ if(!session||session%8||session>UINTPTR_MAX-(layout.publisherOffset+8))return NO;
  uintptr_t sessionTable=0;std::memcpy(&sessionTable,reinterpret_cast<const void*>(session),8);
- if(sessionTable!=image.address(0x10CA518E0))return NO;
- uintptr_t publisher=0;std::memcpy(&publisher,reinterpret_cast<const void*>(session+0x2580),8);
+ if(sessionTable!=image.address(ad.sessionTable))return NO;
+ uintptr_t publisher=0;std::memcpy(&publisher,reinterpret_cast<const void*>(session+layout.publisherOffset),8);
  if(!publisher||publisher%8||publisher>UINTPTR_MAX-0x238)return NO;
  uintptr_t publisherTable=0;std::memcpy(&publisherTable,reinterpret_cast<const void*>(publisher),8);
- if(publisherTable!=image.address(kPublisher)||!image.contains(publisherTable,0xA8,false))return NO;
+ if(publisherTable!=image.address(ad.publisher)||!image.contains(publisherTable,0xA8,false))return NO;
  uintptr_t slots[3]={};std::memcpy(&slots[0],reinterpret_cast<const void*>(publisherTable+0x80),8);
  std::memcpy(&slots[1],reinterpret_cast<const void*>(publisherTable+0x88),8);std::memcpy(&slots[2],reinterpret_cast<const void*>(publisherTable+0xA0),8);
  for(uintptr_t entry:slots)if(entry%4||!image.contains(entry,4,true))return NO;
@@ -301,7 +336,7 @@ BOOL SGAutoDJCurrentRefreshDiscoverHeldController(uintptr_t session,uintptr_t*ou
  const size_t count=(end-begin)/0x10;uintptr_t found=0;
  for(size_t i=0;i<count;++i){uintptr_t child=0,table=0;std::memcpy(&child,reinterpret_cast<const void*>(begin+i*0x10),8);
   if(!nativeChild(child,image,table))return NO;
-  if(table==image.address(kController)){if(found)return NO;found=child;}
+  if(table==image.address(ad.controller)){if(found)return NO;found=child;}
  }
  if(!found||!controllerUsable(image,found))return NO;
  if(outController)*outController=found;return YES;
@@ -310,7 +345,7 @@ BOOL SGAutoDJCurrentRefreshDiscoverHeldController(uintptr_t session,uintptr_t*ou
 NSDictionary *SGAutoDJCurrentRefreshControllerStateHeldCore(uintptr_t session){
  const Image image=currentImage();uintptr_t controller=0;
  if(!image.verified||!SGAutoDJCurrentRefreshDiscoverHeldController(session,&controller))return @{@"available":@NO};
- sg_controller_witness::Proof proof;proof.imageBase=image.base;std::memcpy(proof.uuid,kUUID,16);
+ sg_controller_witness::Proof proof;proof.imageBase=image.base;std::memcpy(proof.uuid,image.uuid,16);
  proof.coreOwnerHeld=true;proof.expectedSessionMatches=true;ControllerReadScope scope{&image,controller};
  const auto state=sg_controller_witness::capture(proof,controller,controllerRead,&scope);
  return @{@"available":@(state.identityVerified),@"automixSetting":@(state.automixSettingKnown&&state.automixSetting),

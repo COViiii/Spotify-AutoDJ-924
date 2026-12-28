@@ -1,8 +1,10 @@
 #import "SGAutoDJParentContextCleanupBackend.h"
+#import "SGAutoDJCatalogueRecommendation.h"
 #import "SGAutoDJCachedContextReader.h"
 #import "SGAutoDJControlEpoch.h"
 #import "SGAutoDJCurrentRefreshBackend.h"
 #include "SGAutoDJGateOccurrence.hpp"
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJMachOImageRange.hpp"
 #include "SGAutoDJParentContextCleanupABI.hpp"
 #include "SGAutoDJParentContextCleanupPolicy.hpp"
@@ -26,36 +28,47 @@
 
 namespace {
 constexpr uintptr_t kBase=0x100000000;
-constexpr uintptr_t kSessionTable=0x10CA518E0;
-constexpr uintptr_t kSessionID=0x104034A34;
-constexpr uintptr_t kSessionContextUpdate=0x1022AC70C;
-constexpr uintptr_t kSessionContextGetter=0x100E5AA7C;
-constexpr uintptr_t kContextCopy=0x102E0DFBC;
-constexpr uintptr_t kContextDestroy=0x101571B84;
-constexpr uintptr_t kMetadataErase=0x10366E484;
-constexpr uintptr_t kContextUpdateResultDestroy=0x100BC2D64;
-constexpr uintptr_t kContextOptionsCopy=0x102FD2108;
-constexpr uintptr_t kContextOptionsDestroy=0x10033F7E8;
-constexpr uintptr_t kSchedulerGetter=0x104F7A748;
-constexpr uintptr_t kSameThread=0x103781C20;
-constexpr uintptr_t kWrapperPrimary=0x10CA39558;
-constexpr uintptr_t kWrapperSecondary=0x10CA39690;
-constexpr uint8_t kUUID[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
+struct CleanupProfile {
+    uintptr_t sessionTable,sessionID,sessionContextUpdate,sessionContextGetter;
+    uintptr_t contextCopy,contextDestroy,metadataErase,contextUpdateResultDestroy;
+    uintptr_t contextOptionsCopy,contextOptionsDestroy,schedulerGetter,sameThread;
+    uintptr_t wrapperPrimary,wrapperSecondary;
+    uint32_t contextUpdaterWords[2],contextGetterWords[3];
+    uint32_t optionsCopyWords[5],optionsDestroyWords[5];
+    size_t contextOptionsBytes,pendingContextOptions,activeContextOptions;
+    size_t sessionContextOffset,sessionRestrictionsOffset;
+    bool is924;
+};
+constexpr CleanupProfile kProfile9190={
+    0x10CA518E0,0x104034A34,0x1022AC70C,0x100E5AA7C,
+    0x102E0DFBC,0x101571B84,0x10366E484,0x100BC2D64,
+    0x102FD2108,0x10033F7E8,0x104F7A748,0x103781C20,
+    0x10CA39558,0x10CA39690,
+    {0xD10303FF,0xA9085FF8},{0x52821108,0x8B080000,0xD65F03C0},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0x95AD0C1E,0x95AD0C12},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91022000},
+    0xA0,0x22B8,0x2358,0x1088,0xC40,false
+};
+constexpr CleanupProfile kProfile924={
+    0x10DD5CE58,0x101BD4C50,0x10833C588,0x10908E7AC,
+    0x102A9A110,0x104C7A790,0x106784FAC,0x1051E146C,
+    0x101CEFCC4,0x101D3FCFC,0x107E9F130,0x101D747E4,
+    0x10DD47E68,0x10DD47FA8,
+    {0xD10403FF,0xA90C5FF8},{0x52822A08,0x8B080000,0xD65F03C0},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0103F4,0xAA0003F3},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91044000},
+    0x128,0x2440,0x2568,0x1150,0xD08,true
+};
 constexpr uint32_t kContextCopyWords[2]={0xA9BE4FF4,0xA9017BFD};
-constexpr uint32_t kContextUpdaterWords[2]={0xD10303FF,0xA9085FF8};
-constexpr uint32_t kContextGetterWords[3]={0x52821108,0x8B080000,0xD65F03C0};
 constexpr uint32_t kMetadataEraseWords[4]={0xD10143FF,0xA90257F6,0xA9034FF4,0xA9047BFD};
 constexpr uint32_t kResultDestroyWords[3]={0xA9BE4FF4,0xA9017BFD,0x910043FD};
-constexpr uint32_t kOptionsCopyWords[5]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0x95AD0C1E,0x95AD0C12};
-constexpr uint32_t kOptionsDestroyWords[5]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91022000};
 constexpr size_t kContextBytes=0x418;
-constexpr size_t kContextOptionsBytes=0xA0;
-constexpr size_t kPendingContextOptions=0x22B8;
-constexpr size_t kActiveContextOptions=0x2358;
+constexpr size_t kMaxContextOptionsBytes=0x128;
 
 struct Image {
     uintptr_t base=0;
     const mach_header_64 *header=nullptr;
+    const CleanupProfile *profile=&kProfile9190;
     bool valid=false;
     uintptr_t address(uintptr_t preferred) const { return base+preferred-kBase; }
     bool contains(uintptr_t p,size_t n,bool executable=false) const {
@@ -84,11 +97,12 @@ Image currentImage(){
     Image out;const auto *h=_dyld_get_image_header(0);
     if(!h||h->magic!=MH_MAGIC_64||h->ncmds>512||h->sizeofcmds>65536)return out;
     out.header=reinterpret_cast<const mach_header_64 *>(h);out.base=reinterpret_cast<uintptr_t>(h);
-    bool uuid=false,text=false;const uint8_t *p=reinterpret_cast<const uint8_t *>(out.header+1);size_t rem=h->sizeofcmds;
+    sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;bool text=false;
+    const uint8_t *p=reinterpret_cast<const uint8_t *>(out.header+1);size_t rem=h->sizeofcmds;
     for(uint32_t i=0;i<h->ncmds;++i){
         if(rem<sizeof(load_command))return Image{};const auto *cmd=reinterpret_cast<const load_command *>(p);
         if(cmd->cmdsize<sizeof(load_command)||cmd->cmdsize>rem)return Image{};
-        if(cmd->cmd==LC_UUID){if(cmd->cmdsize<sizeof(uuid_command))return Image{};uuid=!std::memcmp(reinterpret_cast<const uuid_command *>(p)->uuid,kUUID,16);}
+        if(cmd->cmd==LC_UUID){if(cmd->cmdsize<sizeof(uuid_command))return Image{};kind=sg_autodj_profile::kindForUUID(reinterpret_cast<const uuid_command *>(p)->uuid);}
         if(cmd->cmd==LC_SEGMENT_64){
             if(cmd->cmdsize<sizeof(segment_command_64))return Image{};
             const auto *seg=reinterpret_cast<const segment_command_64 *>(p);
@@ -96,7 +110,9 @@ Image currentImage(){
         }
         p+=cmd->cmdsize;rem-=cmd->cmdsize;
     }
-    out.valid=uuid&&text;return out;
+    if(kind==sg_autodj_profile::Kind::Spotify9190)out.profile=&kProfile9190;
+    else if(kind==sg_autodj_profile::Kind::Spotify924)out.profile=&kProfile924;
+    out.valid=kind!=sg_autodj_profile::Kind::Unknown&&text;return out;
 }
 
 bool code(const Image &image,uintptr_t preferred,const uint32_t *words,size_t count){
@@ -109,10 +125,22 @@ bool readMemory(uintptr_t address,void *output,size_t bytes) noexcept {
         static_cast<vm_size_t>(bytes),reinterpret_cast<vm_address_t>(output),&copied)==KERN_SUCCESS&&copied==bytes;
 }
 
-bool nativeOptionsAreDefault(uintptr_t address){
-    uint8_t bytes[kContextOptionsBytes]={};
-    if(!readMemory(address,bytes,sizeof(bytes)))return false;
-    // Spotify's initializer 0x109A68D34 / 0x109A69340 clears the
+bool nativeOptionsAreDefault(const CleanupProfile &profile,uintptr_t address){
+    uint8_t bytes[kMaxContextOptionsBytes]={};
+    if(!readMemory(address,bytes,profile.contextOptionsBytes))return false;
+    if(profile.is924){
+        // 9.2.4 initializer 0x10002C63C + operator= 0x1089008F4:
+        // presence bytes at 0/8/0x10/0x18/0x100/0x120 (0x80..0xFF is the payload of
+        // the optional whose has_value byte sits at 0x100), plus owned members at
+        // 0x20..0x7F, 0x108..0x109, 0x110..0x11F.
+        for(size_t presence:{size_t(0),size_t(8),size_t(0x10),size_t(0x18),size_t(0x100),size_t(0x120)})
+            if(bytes[presence])return false;
+        for(size_t offset=0x20;offset<0x80;++offset)if(bytes[offset])return false;
+        for(size_t offset=0x108;offset<=0x109;++offset)if(bytes[offset])return false;
+        for(size_t offset=0x110;offset<0x120;++offset)if(bytes[offset])return false;
+        return true;
+    }
+    // Spotify 9.1.90 initializer 0x109A68D34 / 0x109A69340 clears the
     // presence bytes and the owned members below. Ignore only the padding
     // and optional payload slots left uninitialized by that exact path.
     for(size_t presence:{size_t(0),size_t(8),size_t(0x10),size_t(0x18)})
@@ -232,43 +260,46 @@ bool identityRead(uintptr_t address,void *output,size_t bytes) noexcept {
 }
 bool coreThreadVerified(const Image &image){
     id scope=SGAutoDJCachedContextReaderCachedScope();if(!scope)return false;
+    const auto &prof=*image.profile;
     SEL schedulerSel=sel_registerName("scheduler"),sameSel=sel_registerName("isOnSameThread");
-    if(reinterpret_cast<uintptr_t>(class_getMethodImplementation(object_getClass(scope),schedulerSel))!=image.address(kSchedulerGetter))return false;
-    id scheduler=[scope scheduler];if(!scheduler||reinterpret_cast<uintptr_t>(class_getMethodImplementation(object_getClass(scheduler),sameSel))!=image.address(kSameThread))return false;
+    if(reinterpret_cast<uintptr_t>(class_getMethodImplementation(object_getClass(scope),schedulerSel))!=image.address(prof.schedulerGetter))return false;
+    id scheduler=[scope scheduler];if(!scheduler||reinterpret_cast<uintptr_t>(class_getMethodImplementation(object_getClass(scheduler),sameSel))!=image.address(prof.sameThread))return false;
     return [scheduler isOnSameThread];
 }
 bool validatedSession(const Image &image,uintptr_t wrapper,uintptr_t session){
-    if(!wrapper||wrapper%8||wrapper>UINTPTR_MAX-16||!session||session%8||session>UINTPTR_MAX-0xC48)return false;
+    const auto &prof=*image.profile;
+    if(!wrapper||wrapper%8||wrapper>UINTPTR_MAX-16||!session||session%8||session>UINTPTR_MAX-prof.sessionRestrictionsOffset-8)return false;
     uintptr_t primary=0,secondary=0,table=0,slots[3]={};
     if(!readMemory(wrapper,&primary,8)||!readMemory(wrapper+8,&secondary,8)||
-       primary!=image.address(kWrapperPrimary)||secondary!=image.address(kWrapperSecondary)||
-       !readMemory(session,&table,8)||table!=image.address(kSessionTable)||!image.contains(table,0xC8,false))return false;
+       primary!=image.address(prof.wrapperPrimary)||secondary!=image.address(prof.wrapperSecondary)||
+       !readMemory(session,&table,8)||table!=image.address(prof.sessionTable)||!image.contains(table,0xC8,false))return false;
     if(!readMemory(table,&slots[0],8)||!readMemory(table+0x30,&slots[1],8)||!readMemory(table+0xC0,&slots[2],8))return false;
-    if(slots[0]!=image.address(kSessionID)||slots[1]!=image.address(kSessionContextUpdate)||
-       slots[2]!=image.address(kSessionContextGetter))return false;
-    if(!image.contains(image.address(kSessionContextUpdate),sizeof(kContextUpdaterWords),true)||
-       !code(image,kSessionContextUpdate,kContextUpdaterWords,2)||
-       !image.contains(image.address(kSessionContextGetter),sizeof(kContextGetterWords),true)||
-       !code(image,kSessionContextGetter,kContextGetterWords,3))return false;
+    if(slots[0]!=image.address(prof.sessionID)||slots[1]!=image.address(prof.sessionContextUpdate)||
+       slots[2]!=image.address(prof.sessionContextGetter))return false;
+    if(!image.contains(image.address(prof.sessionContextUpdate),sizeof(prof.contextUpdaterWords),true)||
+       !code(image,prof.sessionContextUpdate,prof.contextUpdaterWords,2)||
+       !image.contains(image.address(prof.sessionContextGetter),sizeof(prof.contextGetterWords),true)||
+       !code(image,prof.sessionContextGetter,prof.contextGetterWords,3))return false;
     return true;
 }
 bool captureContext(const Image &image,uintptr_t session,uintptr_t controller,
     const sg_parent_context_cleanup::Request &request,bool requireExpectedMap,ContextSnapshot &out,
     NSString **failure){
     if(failure)*failure=nil;
+    const auto &prof=*image.profile;
     const uint64_t before=SGAutoDJControlEpochRead();
     if(!before||before!=request.controlRevision){if(failure)*failure=@"control-epoch-mismatch";return false;}
     using ContextGetter=const void *(*)(const void *);
-    const auto getter=reinterpret_cast<ContextGetter>(image.address(kSessionContextGetter));
+    const auto getter=reinterpret_cast<ContextGetter>(image.address(prof.sessionContextGetter));
     const void *context=getter(reinterpret_cast<const void *>(session));
     const uintptr_t contextAddress=reinterpret_cast<uintptr_t>(context);
-    if(!context||contextAddress%8||contextAddress!=session+0x1088||contextAddress>UINTPTR_MAX-kContextBytes){if(failure)*failure=@"cached-context-pointer-mismatch";return false;}
+    if(!context||contextAddress%8||contextAddress!=session+prof.sessionContextOffset||contextAddress>UINTPTR_MAX-kContextBytes){if(failure)*failure=@"cached-context-pointer-mismatch";return false;}
     BoundedReader reader;
     if(!reader.string(contextAddress,1024,out.contextURI)||out.contextURI!=request.contextURI){if(failure)*failure=@"cached-context-uri-mismatch";return false;}
     if(!copyMetadata(reader,contextAddress+0x30,out.metadata)){if(failure)*failure=@"cached-context-metadata-unreadable";return false;}
     if(requireExpectedMap&&out.metadata!=request.expectedParentMetadata){if(failure)*failure=@"cached-context-parent-map-changed";return false;}
     uint64_t restrictions=UINT64_MAX;
-    if(!readMemory(session+0xC40,&restrictions,8)||restrictions!=0){
+    if(!readMemory(session+prof.sessionRestrictionsOffset,&restrictions,8)||restrictions!=0){
         if(failure)*failure=@"context-update-restrictions-nonempty-or-unreadable";return false;
     }
     gate_occurrence_draft::CurrentIdentityBinding binding;
@@ -328,14 +359,15 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
     sg_parent_context_cleanup::Request request;
     std::string nextURI,nextUID;
     if(replay){
-        if(raw.count!=8 || ![raw[@"action"]isEqual:@"reapply-current"] ||
+        if(raw.count!=(raw[@"station"] ? 9u : 8u) || ![raw[@"action"]isEqual:@"reapply-current"] ||
            !unsignedNumber(raw[@"controlRevision"],request.controlRevision) ||
            !copyRequestText(raw[@"sessionID"],1024,request.sessionID) ||
            !copyRequestText(raw[@"contextURI"],1024,request.contextURI) ||
            !copyRequestText(raw[@"currentURI"],36,request.currentURI) ||
            !copyRequestText(raw[@"currentUID"],1024,request.currentUID) ||
            !copyRequestText(raw[@"nextURI"],36,nextURI) || !copyRequestText(raw[@"nextUID"],1024,nextUID) ||
-           request.contextURI.compare(0,14,"spotify:track:") || request.currentURI.size()!=36 || nextURI.size()!=36 ||
+           !SGAutoDJReplayOriginMatches(raw[@"contextURI"],raw[@"station"]) ||
+           request.currentURI.size()!=36 || nextURI.size()!=36 ||
            request.currentURI.compare(0,14,"spotify:track:") || nextURI.compare(0,14,"spotify:track:"))
             return result(@"context-reapply-binding-invalid",NO,NO,YES,NO,NO,nil,nil,nullptr);
     }else if(NSString *failure=parseRequestFailure(raw,request))return result(failure,NO,NO,YES,NO,NO,nil,nil,nullptr);
@@ -373,11 +405,12 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
         return result(@"owned-parent-metadata-plan-rejected",NO,NO,YES,NO,NO,flagSnapshot(beforeSnapshot.metadata),nil,nullptr);
     if(replay)plan.targetMetadata=beforeSnapshot.metadata;
 
-    if(!code(image,kContextCopy,kContextCopyWords,2)||!code(image,kContextDestroy,kContextCopyWords,2)||
-       !code(image,kMetadataErase,kMetadataEraseWords,4)||!code(image,kContextUpdateResultDestroy,kResultDestroyWords,3))
+    const auto &prof=*image.profile;
+    if(!code(image,prof.contextCopy,kContextCopyWords,2)||!code(image,prof.contextDestroy,kContextCopyWords,2)||
+       !code(image,prof.metadataErase,kMetadataEraseWords,4)||!code(image,prof.contextUpdateResultDestroy,kResultDestroyWords,3))
         return result(@"native-copy-erase-or-result-dtor-prologue-mismatch",NO,NO,YES,NO,NO,flagSnapshot(beforeSnapshot.metadata),nil,&plan);
-    NativeClone<kContextBytes> clone;clone.destroy=reinterpret_cast<NativeDestroy>(image.address(kContextDestroy));
-    try{reinterpret_cast<NativeCopy>(image.address(kContextCopy))(clone.bytes,reinterpret_cast<const void *>(beforeSnapshot.context));clone.live=true;}
+    NativeClone<kContextBytes> clone;clone.destroy=reinterpret_cast<NativeDestroy>(image.address(prof.contextDestroy));
+    try{reinterpret_cast<NativeCopy>(image.address(prof.contextCopy))(clone.bytes,reinterpret_cast<const void *>(beforeSnapshot.context));clone.live=true;}
     catch(...){return result(@"native-context-copy-threw",NO,NO,YES,NO,NO,flagSnapshot(beforeSnapshot.metadata),nil,&plan);}
     ContextSnapshot clonedSnapshot;
     // The copied Context is independently read and compared before any erasure.
@@ -390,14 +423,14 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
         return result(@"fresh-context-clone-mismatch",NO,NO,YES,NO,NO,flagSnapshot(beforeSnapshot.metadata),nil,&plan);
 
     NSDictionary *beforeFlags=flagSnapshot(beforeSnapshot.metadata);
-    if(!code(image,kSessionContextUpdate,kContextUpdaterWords,2))
+    if(!code(image,prof.sessionContextUpdate,prof.contextUpdaterWords,2))
         return result(@"session-context-update-prologue-mismatch",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);
-    if(session>UINTPTR_MAX-kActiveContextOptions-kContextOptionsBytes||
-       !code(image,kContextOptionsCopy,kOptionsCopyWords,5)||
-       !code(image,kContextOptionsDestroy,kOptionsDestroyWords,5)||
-       !nativeOptionsAreDefault(session+kPendingContextOptions))
+    if(session>UINTPTR_MAX-std::max(prof.activeContextOptions,prof.pendingContextOptions)-prof.contextOptionsBytes||
+       !code(image,prof.contextOptionsCopy,prof.optionsCopyWords,5)||
+       !code(image,prof.contextOptionsDestroy,prof.optionsDestroyWords,5)||
+       !nativeOptionsAreDefault(prof,session+prof.pendingContextOptions))
         return result(@"active-context-options-not-isolated",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);
-    NativeErase erase=reinterpret_cast<NativeErase>(image.address(kMetadataErase));
+    NativeErase erase=reinterpret_cast<NativeErase>(image.address(prof.metadataErase));
     try{
         std::vector<std::string> keys=plan.eraseKeys;
         for(const auto &key:keys)erase(clone.bytes+0x30,&key);
@@ -407,14 +440,14 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
         return result(@"erased-clone-does-not-match-target",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);
     // The same Spotify copy feeds a short-lived options object to the
     // publisher. Clone the active member on its owning Core thread.
-    const uintptr_t optionsAddress=session+kActiveContextOptions;
-    uint8_t originalOptions[kContextOptionsBytes],freshOptions[kContextOptionsBytes];
-    if(!readMemory(optionsAddress,originalOptions,sizeof(originalOptions)))
+    const uintptr_t optionsAddress=session+prof.activeContextOptions;
+    uint8_t originalOptions[kMaxContextOptionsBytes]{},freshOptions[kMaxContextOptionsBytes]{};
+    if(!readMemory(optionsAddress,originalOptions,prof.contextOptionsBytes))
         return result(@"active-context-options-unreadable",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);
-    NativeClone<kContextOptionsBytes> options;
-    options.destroy=reinterpret_cast<NativeDestroy>(image.address(kContextOptionsDestroy));
+    NativeClone<kMaxContextOptionsBytes> options;
+    options.destroy=reinterpret_cast<NativeDestroy>(image.address(prof.contextOptionsDestroy));
     try{
-        reinterpret_cast<NativeCopy>(image.address(kContextOptionsCopy))(
+        reinterpret_cast<NativeCopy>(image.address(prof.contextOptionsCopy))(
             options.bytes,reinterpret_cast<const void *>(optionsAddress));
         options.live=true;
     }catch(...){return result(@"active-context-options-copy-threw",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);}
@@ -423,9 +456,9 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
     ContextSnapshot finalSnapshot;
     if(SGAutoDJControlEpochRead()!=request.controlRevision||
        !captureContext(image,session,controller,request,true,finalSnapshot,&failure)||
-       !nativeOptionsAreDefault(session+kPendingContextOptions)||
-       !readMemory(optionsAddress,freshOptions,sizeof(freshOptions))||
-       std::memcmp(originalOptions,freshOptions,sizeof(originalOptions))||
+       !nativeOptionsAreDefault(prof,session+prof.pendingContextOptions)||
+       !readMemory(optionsAddress,freshOptions,prof.contextOptionsBytes)||
+       std::memcmp(originalOptions,freshOptions,prof.contextOptionsBytes)||
        (replay&&!gate_occurrence_draft::proveFirstForward(pair,identityRead,SGAutoDJControlEpochRead).exact())||
        SGAutoDJControlEpochRead()!=request.controlRevision)
         return result(failure?:@"control-changed-before-native-call",NO,NO,YES,NO,NO,beforeFlags,nil,&plan);
@@ -433,13 +466,13 @@ NSDictionary *run(uintptr_t wrapper,uintptr_t session,NSDictionary *raw,bool rep
     OpaqueContextUpdateResult nativeResult{};
     bool returned=false,destroyed=false;
     try{
-        const auto updater=reinterpret_cast<NativeContextUpdate>(image.address(kSessionContextUpdate));
+        const auto updater=reinterpret_cast<NativeContextUpdate>(image.address(prof.sessionContextUpdate));
         nativeResult=updater(reinterpret_cast<void *>(session),clone.bytes,options.bytes);
         returned=true;
     }catch(...){
         return result(@"native-context-update-threw-outcome-unknown",NO,YES,YES,NO,NO,beforeFlags,nil,&plan);
     }
-    ResultGuard resultGuard{&nativeResult,reinterpret_cast<NativeDestroy>(image.address(kContextUpdateResultDestroy)),true,false};
+    ResultGuard resultGuard{&nativeResult,reinterpret_cast<NativeDestroy>(image.address(prof.contextUpdateResultDestroy)),true,false};
     ContextSnapshot afterSnapshot;NSString *afterFailure=nil;bool afterRead=false,targetObserved=false;
     if(SGAutoDJControlEpochRead()==request.controlRevision&&
        captureContext(image,session,controller,request,false,afterSnapshot,&afterFailure)){

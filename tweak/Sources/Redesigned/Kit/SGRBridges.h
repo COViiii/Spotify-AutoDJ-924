@@ -30,8 +30,6 @@ typedef NS_ENUM(NSInteger, SGRArtworkQuality) {
 };
 // Posted when the artwork changes, object nil, userInfo image, trackURI and quality.
 extern NSNotificationName const SGRNowPlayingArtworkDidChangeNotification;
-// Posted when an admitted next track's exact image is ready, before it becomes the player state.
-extern NSNotificationName const SGRPreparedArtworkDidBecomeAvailableNotification;
 // A picture read off a screen for `trackURI`: ignored unless that track is still the one playing, when
 // it is a picture already published for another track, when a better one is in for this picture, and
 // when it is the same image again.
@@ -40,10 +38,6 @@ void SGRSetNowPlayingArtwork(UIImage *image, NSString *trackURI, SGRArtworkQuali
 // animated:]: the same identity is the same picture) are filled when asked for. Until the playing
 // track's own picture is in, this is the last one.
 UIImage *SGRNowPlayingArtwork(NSString **trackURI, NSString **identity);
-// Returns only the metadata-keyed image fetched for this track, never a bitmap read from a recycled screen cell.
-UIImage *SGRVerifiedArtworkForTrack(NSString *trackURI);
-// Starts or reuses the one bounded next-track request. Pass nil when the admitted pair is withdrawn.
-void SGRPrefetchArtworkForTrack(SPTPlayerTrack *track);
 
 #pragma mark - the player's open and close
 
@@ -55,7 +49,7 @@ void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)
 
 #pragma mark - a window over everything
 
-// A window of the mod's that hides the whole app under it once it is fully shown (the landscape lyrics,
+// A window of the mod's that hides the whole app under it once it is fully shown (the landscape player,
 // PlayerLandscape.x), or nil. Whatever moves in another window is not seen meanwhile, so it holds still.
 // Setting it posts SGRCoveringWindowDidChangeNotification on the main thread.
 void SGRSetCoveringWindow(UIWindow *window);

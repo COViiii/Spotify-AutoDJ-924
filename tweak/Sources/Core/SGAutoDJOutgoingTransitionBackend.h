@@ -43,6 +43,10 @@ FOUNDATION_EXPORT NSDictionary *SGAutoDJOutgoingTransitionInspectBaseEcho(
 FOUNDATION_EXPORT NSDictionary *SGAutoDJOutgoingTransitionInspectMixBusBase(
     uint64_t revision, const char *uri, const char *uid);
 #endif
+// The prior map must still belong to the same occurrence and audio output.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJOutgoingTransitionReplaceStyle(
+    uint64_t revision, const char *uri, const char *uid, uintptr_t projectedSource,
+    int32_t cue, int32_t duration, NSDictionary *priorFields);
 FOUNDATION_EXPORT NSDictionary *SGAutoDJOutgoingTransitionApply(
     uint64_t revision, const char *uri, const char *uid, uintptr_t projectedSource,
     int32_t cue, int32_t duration);

@@ -355,6 +355,22 @@ static BOOL ConflictingMode(NSDictionary *map) {
     return entry && entry.acknowledged && entry.everObserved && entry.incoming &&
         !entry.token && !entry.consumedHistory;
 }
+- (BOOL)canReleaseUnappliedOutgoing:(NSDictionary *)track operation:(NSNumber *)token {
+    NSArray *key=Identity(track);
+    if (!_valid || !_enabled || !key || [_restorationProtected containsObject:key]) return NO;
+    SGModeEntry *e=_owned[key];
+    if (!token || ![e.token isEqual:token] || ![_operations[token][@"kind"] isEqual:@"outgoing"]) return NO;
+    if (!e || !e.acknowledged || e.observed || e.restoring || e.incoming || e.everObserved || e.seenAuto || e.consumedHistory || e.interruptedAcknowledgment) return NO;
+    return YES;
+}
+- (BOOL)releaseUnappliedOutgoing:(NSDictionary *)track operation:(NSNumber *)token {
+    if (![self canReleaseUnappliedOutgoing:track operation:token]) return NO;
+    NSArray *key=Identity(track);
+    [_operations removeObjectForKey:token];
+    [_owned removeObjectForKey:key];
+    ++_relinquished;
+    return YES;
+}
 - (BOOL)retireRemovedTrack:(NSDictionary *)track {
     NSArray *key=Identity(track);
     if (!_valid || !_enabled || !key || _operations.count ||

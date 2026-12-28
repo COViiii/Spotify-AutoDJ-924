@@ -49,3 +49,49 @@ NSData *SGAutoDJBackendPolicyPatchConfiguration(NSData *configuration, BOOL smar
     }
     return SGPBSerialize(fields);
 }
+
+NSData *SGAutoDJBackendPolicyPatchCachedProperties(NSData *propertiesBin, BOOL smartAutoDJ) {
+    if (![propertiesBin isKindOfClass:NSData.class]) return nil;
+    if (!smartAutoDJ) return propertiesBin;
+
+    NSMutableArray<SGPBField *> *fields = SGPBParse(propertiesBin);
+    if (!fields) return nil;
+    BOOL changed = NO;
+    for (SGPBField *field in fields) {
+        if (field.number != 1 || field.wire != 2) continue;
+        NSMutableArray<SGPBField *> *entry = SGPBParse(field.payload);
+        if (!entry) continue;
+        if (![SGPBText(SGPBFirst(entry, 5)) isEqualToString:@"core-list-player"] ||
+            ![SGPBText(SGPBFirst(entry, 6)) isEqualToString:@"enable_list_player"]) continue;
+        SGPBField *boolField = SGPBFirst(entry, 1);
+        NSData *desired = SGBackendBoolValue(NO);
+        if (boolField && boolField.wire == 2 && [boolField.payload isEqualToData:desired]) continue;
+        if (boolField) {
+            boolField.wire = 2;
+            boolField.payload = desired;
+        } else {
+            [entry addObject:SGPBBytes(1, desired)];
+        }
+        field.payload = SGPBSerialize(entry);
+        changed = YES;
+    }
+    return changed ? SGPBSerialize(fields) : propertiesBin;
+}
+
+NSData *SGAutoDJBackendPolicyPatchResponse(NSURL *url, NSData *body, BOOL smartAutoDJ) {
+    if (!smartAutoDJ || !url || !body.length) return nil;
+    NSString *path = url.path ?: @"";
+    NSData *(^patchConfig)(NSData *) = ^NSData *(NSData *configuration) {
+        return SGAutoDJBackendPolicyPatchConfiguration(configuration, YES);
+    };
+    if ([path containsString:@"remote-config-resolver/v3/configuration"]) {
+        return SGPBEdit(body, @[@1], patchConfig);
+    }
+    if ([path containsString:@"/v1/customize"]) {
+        return SGPBEdit(body, @[@1, @1, @1], patchConfig);
+    }
+    if ([path containsString:@"/bootstrap"]) {
+        return SGPBEdit(body, @[@2, @1, @1, @1, @1, @1], patchConfig);
+    }
+    return nil;
+}

@@ -24,7 +24,7 @@ static int SGAutoDJUpdateContextVarint(const uint8_t *bytes, size_t length,
     return 0;
 }
 
-static int SGAutoDJUpdateContextParse(const uint8_t *bytes, size_t length,
+static int SGAutoDJInspectUpdateContext(const uint8_t *bytes, size_t length,
                                       SGAutoDJUpdateContextWire *result) {
     if (!bytes || !result || !length || length > 1024u * 1024u) return 0;
     SGAutoDJUpdateContextWire parsed = {0};
@@ -63,8 +63,17 @@ static int SGAutoDJUpdateContextParse(const uint8_t *bytes, size_t length,
             parsed.contextFieldOffset = fieldOffset;
         }
     }
-    if (!parsed.sessionLength || !parsed.contextLength) return 0;
+    if (!parsed.contextLength) return 0;
     *result = parsed;
+    return 1;
+}
+
+// Inspection accepts an omitted session only for diagnostics. Writes still require it.
+static int SGAutoDJUpdateContextParse(const uint8_t *bytes, size_t length,
+                                      SGAutoDJUpdateContextWire *result) {
+    SGAutoDJUpdateContextWire w={0};
+    if (!result || !SGAutoDJInspectUpdateContext(bytes,length,&w) || !w.sessionLength) return 0;
+    *result=w;
     return 1;
 }
 
@@ -79,4 +88,23 @@ static int SGAutoDJUpdateContextSessionMatches(const uint8_t *request,
     return 1;
 }
 
+// Only for a locally created playback refresh. Preserve every original field.
+static inline size_t SGAutoDJBindPlaybackContext(const uint8_t *input,size_t n,
+    const uint8_t *playback,size_t count,uint8_t *output,size_t capacity) {
+    SGAutoDJUpdateContextWire before={0},after={0};
+    if (!output || !playback || !count || count>4096 ||
+        !SGAutoDJInspectUpdateContext(input,n,&before) || before.sessionLength) return 0;
+    size_t size=n+2+count+(count>=128);
+    if (size>capacity || size>1024u*1024u) return 0;
+    for (size_t i=0;i<n;i++) output[i]=input[i];
+    size_t pos=n;
+    output[pos++]=10;
+    if(count>=128) output[pos++]=(uint8_t)((count&127)|128);
+    output[pos++]=(uint8_t)(count>=128?count>>7:count);
+    for(size_t i=0;i<count;i++) output[pos++]=playback[i];
+    if (!SGAutoDJUpdateContextParse(output,pos,&after) ||
+        !SGAutoDJUpdateContextSessionMatches(output,&after,playback,count) ||
+        before.contextOffset!=after.contextOffset || before.contextLength!=after.contextLength) return 0;
+    return pos;
+}
 #endif

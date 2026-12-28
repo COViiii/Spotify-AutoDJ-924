@@ -1,5 +1,7 @@
 #import "SGAutoDJOrderedQueue.h"
+#import "../../Core/SGAutoDJContextPolicy.h"
 #include <stdint.h>
+#include <math.h>
 #include <string.h>
 
 typedef struct {
@@ -523,6 +525,33 @@ NSData *SGAutoDJOrderedQueueMutationRequest(
   else
     prev = proj;
   NSData *request = QMEnvelope(next, prev, rev, template);
+  // Decode the finished SetQueue envelope back into GetQueue shape. Require
+  // a lossless target map, occurrence, revision and order before dispatch.
+  if (!template && purpose == SGAutoDJQueuePublishIncomingMode) {
+    QMReader check={request.bytes,request.length,0,NO}; QMField f;
+    NSMutableData *projection=[NSMutableData new];
+    QMW(projection,8); QMW(projection,rev);
+    QMB(projection,2,QMCur(wire));
+    NSUInteger n=0,p=0; BOOL revisionSeen=NO;
+    while (QMNext(&check,&f)) {
+      if (f.field==3 && !f.wire && !revisionSeen && f.integer==rev) {revisionSeen=YES;continue;}
+      if (f.wire!=2 || (f.field!=1 && f.field!=2)) return nil;
+      NSData *bytes=[NSData dataWithBytes:f.p length:f.n];
+      NSArray *expected=f.field==1?next:prev;
+      NSUInteger pos=f.field==1?n++:p++;
+      if (pos>=expected.count || ![expected[pos] isEqual:bytes]) return nil;
+      QMB(projection,f.field+2,bytes);
+    }
+    NSDictionary *decoded=QMDecoded(projection,currentURI,currentUID);
+    NSArray *verified=decoded[@"nextTracks"];
+    if (check.bad || !revisionSeen || n!=next.count || p!=prev.count ||
+        index>=verified.count || ![verified[index][@"metadata"] isEqual:after] ||
+        ![verified[index][@"uid"] isEqual:row[@"uid"]] ||
+        ![verified[index][@"uri"] isEqual:row[@"uri"]]) {
+      if (error) *error=@"SetQueue incoming mode failed wire readback";
+      return nil;
+    }
+  }
   if (request.length > 4 * 1024 * 1024) {
     if (error)
       *error = @"SetQueue request exceeds the bounded codec size";
@@ -828,6 +857,109 @@ static NSData *QMNormalizeDerivedFilter(NSData *row, NSDictionary *before, NSDic
   return normalized;
 }
 
+// A phrase plan carries the exact gain envelopes in its preset. Spotify
+// materializes them as JSON, rounded to five decimals, on the pair's two
+// rows. A change in which EQ bands are present is valid only when every
+// emitted point agrees with the exact recipe already on CURRENT.
+static NSData *QMOnlyCurveMessage(NSData *bytes, uint32_t tag) {
+  QMReader reader={bytes.bytes,bytes.length,0,NO};
+  QMField field; NSData *found=nil;
+  while (QMNext(&reader,&field)) {
+    if (field.field!=tag) continue;
+    if (field.wire!=2 || !field.n || found) return nil;
+    found=[NSData dataWithBytes:field.p length:field.n];
+  }
+  return reader.bad ? nil : found;
+}
+static BOOL QMCurveCoordinate(QMField f,id n) {
+  if(f.wire!=1 || f.n!=8 || ![n isKindOfClass:NSNumber.class] ||
+     CFGetTypeID((__bridge CFTypeRef)n)==CFBooleanGetTypeID()) return NO;
+  double v; memcpy(&v,f.p,sizeof(v));
+  return isfinite(v) && v>=0. && v<=1. && [n doubleValue]>=0. && [n doubleValue]<=1. &&
+         fabs([n doubleValue]-v)<=.0000051;
+}
+static BOOL QMCurveMatches(NSData *curve,NSString *json) {
+  if(!curve.length || curve.length>4096 || ![json isKindOfClass:NSString.class] ||
+     !json.length || json.length>8192) return NO;
+  NSArray *parts=[NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+                                               options:0 error:NULL];
+  if(![parts isKindOfClass:NSArray.class] || !parts.count || parts.count>8) return NO;
+  QMReader curves={curve.bytes,curve.length,0,NO};
+  QMField f;
+  for (NSDictionary *part in parts) {
+    if (![part isKindOfClass:NSDictionary.class] || part.count!=3 ||
+        !QMNext(&curves,&f) || f.field!=1 || f.wire!=2) return NO;
+    NSArray *points=part[@"fade_curve"];
+    if (![points isKindOfClass:NSArray.class] || points.count<2 || points.count>24) return NO;
+    QMReader segment={f.p,f.n,0,NO};
+    for (NSDictionary *pair in points) {
+      if (![pair isKindOfClass:NSDictionary.class] || pair.count!=2 ||
+          !QMNext(&segment,&f) || f.field!=1 || f.wire!=2) return NO;
+      QMReader point={f.p,f.n,0,NO};
+      if (!QMNext(&point,&f) || f.field!=1 || !QMCurveCoordinate(f,pair[@"x"]) ||
+          !QMNext(&point,&f) || f.field!=2 || !QMCurveCoordinate(f,pair[@"y"]) || point.at!=point.n) return NO;
+    }
+    if (!QMNext(&segment,&f) || f.field!=2 || !QMCurveCoordinate(f,part[@"start_point"]) ||
+        !QMNext(&segment,&f) || f.field!=3 || !QMCurveCoordinate(f,part[@"end_point"]) ||
+        segment.at!=segment.n) return NO;
+  }
+  return curves.at==curves.n;
+}
+
+static BOOL QMPhraseEnvelopesMatch(NSDictionary *plan, NSDictionary *old, NSDictionary *current,
+                                   NSDictionary *incoming) {
+  NSString *recipe=plan[@"recipe"];
+  if (![recipe isKindOfClass:NSString.class] || !recipe.length || recipe.length>65536 ||
+      ![old[@"automix.auto_transition_recipe"] isEqual:recipe] ||
+      ![current[@"automix.auto_transition_recipe"] isEqual:recipe] ||
+      ![plan[@"dj"][@"smoothEQ"] boolValue] || ![plan[@"dj"][@"gainPolicy"] isEqual:@"phrase-power"]) return NO;
+  NSData *preset=QMOnlyCurveMessage([[NSData alloc] initWithBase64EncodedString:recipe options:0],2);
+  for (unsigned side=0; side<2; ++side) {
+    NSDictionary *row=side ? incoming : current;
+    NSString *prefix=side ? @"audio.fade_in_" : @"audio.fade_out_";
+    if(!QMCurveMatches(QMOnlyCurveMessage(preset,6+side),row[[prefix stringByAppendingString:@"curves"]])) return NO;
+    NSData *eq=QMOnlyCurveMessage(preset,8+side);
+    unsigned band=0;
+    for (NSString *key in @[@"eq_low_gain_curves",@"eq_mid_gain_curves",@"eq_high_gain_curves"])
+      if (!QMCurveMatches(QMOnlyCurveMessage(eq,++band),row[[prefix stringByAppendingString:key]])) return NO;
+  }
+  return YES;
+}
+
+// Only normalize the comparison copy. Retain the exact wire images for the
+// subsequent active-player baseline check. A round trip must reproduce the
+// real row including all non-audio fields and opaque entry data.
+static NSData *QMComparePhraseBands(NSData *row,NSDictionary *before,NSDictionary *after,
+                                    BOOL outgoing,NSMutableArray *changed,BOOL *order,NSString **error) {
+  NSString *prefix=outgoing ? @"audio.fade_out_" : @"audio.fade_in_";
+  NSMutableDictionary *compare=[after mutableCopy];
+  for (NSString *name in @[@"eq_low_gain_curves",@"eq_mid_gain_curves",@"eq_high_gain_curves"]) {
+    NSString *key=[prefix stringByAppendingString:name];
+    if ([after[key] isEqual:before[key]]) continue;
+    compare[key]=before[key];
+    [changed addObject:key];
+  }
+  NSString *cutoff=[prefix stringByAppendingString:@"filter_cutoff_curves"];
+  NSString *resonance=[prefix stringByAppendingString:@"filter_resonance_curves"];
+  if (before[cutoff] && !after[cutoff] && !after[resonance] && [before[resonance] isEqual:QMNativeFilterFlat]) {
+    NSString *fall=@"[{\"start_point\":0,\"end_point\":0.5,\"fade_curve\":[{\"x\":0,\"y\":0.5},{\"x\":1,\"y\":0.5}]},{\"start_point\":0.5,\"end_point\":1,\"fade_curve\":[{\"x\":0,\"y\":0.5},{\"x\":0,\"y\":0.5},{\"x\":1,\"y\":0},{\"x\":1,\"y\":0}]}]";
+    if ([before[cutoff] isEqual:QMNativeFilterFlat] ||
+        (outgoing && ([before[cutoff] isEqual:fall] || [before[cutoff] isEqual:QMNativeFilterOutCutoff]))) {
+      compare[cutoff]=before[cutoff]; compare[resonance]=before[resonance];
+      [changed addObjectsFromArray:@[cutoff,resonance]];
+    }
+  }
+  if (![compare isEqual:after]) {
+    NSData *normalized=QMProvidedEdit(row,after,compare);
+    NSData *roundTrip=normalized ? QMProvidedEdit(normalized,compare,after) : nil;
+    if (!roundTrip || !QMDerivedReplayProvided(roundTrip,row,[NSSet set],nil,order,error)) return nil;
+    row=normalized;
+  }
+  // A native default filter can materialize on the very same update.
+  // Retain the exact cutoff/resonance check and its own round trip.
+  return QMNormalizeDerivedFilter(row,before,compare,outgoing,changed,order,error);
+}
+
 // Keep queue preservation separate from the native timing echoed by GetQueue.
 static NSDictionary *QMDerivedReplayTiming(NSDictionary *current, NSDictionary *next) {
   NSDictionary *fields = @{
@@ -882,6 +1014,8 @@ NSDictionary *SGAutoDJOrderedQueueDerivedReplayComparison(NSData *before,NSData 
       incomingFade.unsignedLongLongValue>=250&&incomingFade.unsignedLongLongValue<=32000;
   if(plannedTimingMatches)
     nextAllowed=[nextAllowed setByAddingObject:@"audio.fade_in_start_time"];
+  BOOL phrase=plannedTimingMatches && QMPhraseEnvelopesMatch(plannedTiming,a[@"currentMetadata"],
+                                                              b[@"currentMetadata"],bn[0][@"metadata"]);
   QMReader ardr={before.bytes,before.length,0,NO},brdr={after.bytes,after.length,0,NO};
   NSMutableArray *af=[NSMutableArray array],*bf=[NSMutableArray array];QMField x,y;
   while(ardr.at<ardr.n){NSUInteger st=ardr.at;if(!QMNext(&ardr,&x)){if(error)*error=@"Malformed top-level queue protobuf";return nil;}[af addObject:@{@"field":@(x.field),@"wire":@(x.wire),@"raw":[NSData dataWithBytes:ardr.p+st length:ardr.at-st],@"payload":x.wire==2?[NSData dataWithBytes:x.p length:x.n]:[NSData data],@"integer":@(x.integer)}];}
@@ -894,13 +1028,17 @@ NSDictionary *SGAutoDJOrderedQueueDerivedReplayComparison(NSData *before,NSData 
     if(field==1){if(![u[@"integer"]isEqual:v[@"integer"]]||![u[@"raw"]isEqual:v[@"raw"]]){if(error)*error=@"Queue revision changed";return nil;}}
     else if(field==2){
       NSData *row=v[@"payload"];
-      if(plannedTimingMatches)
+      if(phrase)
+        row=QMComparePhraseBands(row,a[@"currentMetadata"],b[@"currentMetadata"],YES,currentChanged,&orderChanged,error);
+      else if(plannedTimingMatches)
         row=QMNormalizeDerivedFilter(row,a[@"currentMetadata"],b[@"currentMetadata"],YES,currentChanged,&orderChanged,error);
       if(++currentCount>1||!row||!QMDerivedReplayProvided(u[@"payload"],row,currentAllowed,currentChanged,&orderChanged,error))return nil;
     }else if(field==3){
       BOOL target=nextIndex==0;
       NSData *row=v[@"payload"];
-      if(target&&plannedTimingMatches)
+      if(target&&phrase)
+        row=QMComparePhraseBands(row,an[0][@"metadata"],bn[0][@"metadata"],NO,nextChanged,&orderChanged,error);
+      else if(target&&plannedTimingMatches)
         row=QMNormalizeDerivedFilter(row,an[0][@"metadata"],bn[0][@"metadata"],NO,nextChanged,&orderChanged,error);
       if(!row||!QMDerivedReplayProvided(u[@"payload"],row,target?nextAllowed:[NSSet set],target?nextChanged:nil,&orderChanged,error))return nil;
       ++nextIndex;
@@ -944,4 +1082,93 @@ NSData *SGAutoDJOrderedQueueReplayRequest(NSData *response, NSString *currentURI
     return nil;
   }
   return request;
+}
+
+// This is a permutation of opaque station rows, not a metadata mutation.
+// The extra successor after the promoted row also needs a free incoming
+// edge. Require the full prefix to be Spotify's suggestions from one seed.
+static BOOL QMClubWindow(NSDictionary *queue, NSUInteger index) {
+    NSArray *rows=queue[@"nextTracks"];
+    if ((index!=2 && index!=3) || rows.count<=index+1 ||
+        ![queue[@"nextProjectionComplete"] isEqual:@YES] ||
+        ![queue[@"currentComplete"] isEqual:@YES] ||
+        !([queue[@"currentProvider"] isEqual:@"context"] || [queue[@"currentProvider"] isEqual:@"autoplay"])) return NO;
+    NSString *station=rows[0][@"metadata"][@"context_uri"];
+    if (![station hasPrefix:@"spotify:station:"] || station.length<=16) return NO;
+    if ([queue[@"currentProvider"] isEqual:@"context"] &&
+        !SGAutoDJAutoplayStationMatchesContext(station,queue[@"currentURI"]) &&
+        !SGAutoDJAutoplayStationMatchesContext(station,queue[@"currentMetadata"][@"context_uri"])) return NO;
+    if ([queue[@"currentProvider"] isEqual:@"autoplay"] &&
+        (![queue[@"currentMetadata"][@"context_uri"] isEqual:station] ||
+         ![queue[@"currentMetadata"][@"autoplay.is_autoplay"] isEqual:@"true"])) return NO;
+    NSMutableSet *ids=[NSMutableSet setWithObject:queue[@"currentUID"]];
+    NSMutableSet *uris=[NSMutableSet setWithObject:queue[@"currentURI"]];
+    for (NSUInteger i=0;i<=index+1;i++) {
+        NSDictionary *row=rows[i], *m=row[@"metadata"];
+        if (!QMRowMutationSafe(row) || ![row[@"provider"] isEqual:@"autoplay"] ||
+            ![row[@"initialSegment"] isEqual:@YES] || ![row[@"rawIndex"] isEqual:@(i)] ||
+            ![row[@"structurallyComplete"] isEqual:@YES] ||
+            ![m[@"context_uri"] isEqual:station] || ![m[@"autoplay.is_autoplay"] isEqual:@"true"] ||
+            (m[@"is_queued"] && ![m[@"is_queued"] isEqual:@"false"]) ||
+            (m[@"manually_queued"] && ![m[@"manually_queued"] isEqual:@"false"]) || m[@"queued_by"] ||
+            (m[@"collection.is_banned"] && ![m[@"collection.is_banned"] isEqual:@"false"]) ||
+            m[@"vitrine.autodj.transaction"] || m[@"automix.auto_transition_recipe"] ||
+            [ids containsObject:row[@"uid"]] || [uris containsObject:row[@"uri"]]) return NO;
+        for (NSString *key in m)
+            if ([key hasPrefix:@"audio.fade_out"] ||
+                (i && ([key hasPrefix:@"audio.fade_"] || [key hasPrefix:@"automix."]))) return NO;
+        [ids addObject:row[@"uid"]]; [uris addObject:row[@"uri"]];
+    }
+    // A second projection of any affected occurrence is ambiguous.
+    for (NSUInteger i=index+2;i<rows.count;i++)
+        if ([ids containsObject:rows[i][@"uid"]]) return NO;
+    for (NSDictionary *row in queue[@"previousTracks"])
+        if ([ids containsObject:row[@"uid"]]) return NO;
+    return YES;
+}
+
+static BOOL QMClubProjection(NSDictionary *witness, NSMutableArray **next, NSMutableArray **previous,
+                             uint64_t *revision) {
+    NSData *wire=witness[@"setQueueSourceWire"];
+    if (![wire isKindOfClass:NSData.class] || !wire.length || wire.length>4*1024*1024 ||
+        ![witness[@"currentURI"] isKindOfClass:NSString.class] ||
+        ![witness[@"currentUID"] isKindOfClass:NSString.class]) return NO;
+    NSDictionary *q=QMDecoded(wire,witness[@"currentURI"],witness[@"currentUID"]);
+    if (!q || ![q[@"queueRevision"] isEqual:witness[@"queueRevision"]] ||
+        ![q[@"nextTracks"] isEqual:witness[@"nextTracks"]] ||
+        ![q[@"previousTracks"] isEqual:witness[@"previousTracks"]] ||
+        ![q[@"currentMetadata"] isEqual:witness[@"currentMetadata"]] ||
+        ![q[@"currentProvider"] isEqual:witness[@"currentProvider"]] ||
+        ![q[@"currentComplete"] isEqual:witness[@"currentComplete"]] ||
+        !QMCur(wire) || !QMTop(wire,next,previous,revision) ||
+        (*next).count!=[q[@"nextTracks"] count] || (*previous).count!=[q[@"previousTracks"] count]) return NO;
+    return YES;
+}
+
+static void QMClubPromote(NSMutableArray *rows, NSUInteger index) {
+    NSData *winner=rows[index];
+    [rows removeObjectAtIndex:index];
+    [rows insertObject:winner atIndex:1];
+}
+
+NSData *SGAutoDJOrderedClubRequest(NSDictionary *witness, NSUInteger sourceIndex) {
+    uint64_t rev=0;
+    NSMutableArray *next=nil, *previous=nil;
+    if (!QMClubProjection(witness,&next,&previous,&rev) || !rev ||
+        !QMClubWindow(witness,sourceIndex)) return nil;
+    QMClubPromote(next,sourceIndex);
+    NSData *request=QMEnvelope(next,previous,rev,nil);
+    return request.length<=4*1024*1024 ? request : nil;
+}
+
+BOOL SGAutoDJOrderedClubEcho(NSDictionary *before, NSDictionary *after, NSUInteger sourceIndex) {
+    uint64_t r0=0,r1=0;
+    NSMutableArray *n0=nil,*n1=nil,*p0=nil,*p1=nil;
+    if (![before[@"boundIdentity"] isEqual:after[@"boundIdentity"]] ||
+        [after[@"acceptedGeneration"] unsignedLongLongValue]<=[before[@"acceptedGeneration"] unsignedLongLongValue] ||
+        !QMClubProjection(before,&n0,&p0,&r0) || !QMClubProjection(after,&n1,&p1,&r1) ||
+        r0==r1 || !QMClubWindow(before,sourceIndex) ||
+        ![QMCur(before[@"setQueueSourceWire"]) isEqual:QMCur(after[@"setQueueSourceWire"])]) return NO;
+    QMClubPromote(n0,sourceIndex);
+    return [n0 isEqual:n1] && [p0 isEqual:p1];
 }

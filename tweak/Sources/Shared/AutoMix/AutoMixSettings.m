@@ -6,6 +6,8 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "AutoMix.h"
+#import "SGAutoDJClubOrder.h"
+#import "Settings/SGPageStyle.h"
 #import "SGAutoDJTransitionPreview.h"
 #import "StreamingAutoDJ.h"
 #import "SGAutoDJStreamingPlan.h"
@@ -144,7 +146,7 @@ static UIViewController *recentTransitions(void) {
 }
 
 UIViewController *SGAutoMixSettingsPage(void) {
-    SGModRow *toggle = SGOptionRow(@"AutoMix", nil, SGKeyAutoMix);
+    SGModRow *toggle = SGOptionRow(@"Enable mixing", nil, SGKeyAutoMix);
     toggle.changed = ^(BOOL on) { SGAutoMixApply(on); SGAutoDJStreamingStyleChanged(); };
 
     __block __weak SGModPage *weakPage;
@@ -181,10 +183,10 @@ UIViewController *SGAutoMixSettingsPage(void) {
     SGModRow *blend = SGSliderRow(@"Blend length", nil, kShortest, kLongest, 1,
         ^double {
             SGTransitionSettings s;
-            return SGTransitionSettingsRead(&s) ? MAX(kShortest, MIN(kLongest, s.milliseconds / 1000.0)) : 5;
+            return SGTransitionSettingsKept(&s) ? MAX(kShortest, MIN(kLongest, s.milliseconds / 1000.0)) : 5;
         },
         ^(double value) { SGAutoMixSetSeconds(lround(value)); },
-        ^NSString *(double value) { return [NSString stringWithFormat:@"%ld s", lround(value)]; });
+        ^NSString *(double value) { return [NSString stringWithFormat:SGL(@"%ld s"), lround(value)]; });
     blend.waitsOn = SGKeyAutoMix;
     blend.visible = ^BOOL { return SGAutoMixCurrentStyle() == SGAutoMixCrossfade; };
 
@@ -207,16 +209,31 @@ UIViewController *SGAutoMixSettingsPage(void) {
     forceGapless.changed=^(BOOL on){ SGAutoDJStreamingStyleChanged(); };
 
     SGModRow *voice = SGOptionRow(@"Use Karaoke vocal analysis",
-        @"Uses the downloaded voice model on acoustically matched Lossless files to help avoid overlapping vocals.",
+        @"Uses previously saved vocal analysis for matched Lossless files without loading the Karaoke model.",
         SGKeySingMixVocalActivity);
     voice.changed = ^(BOOL on) { SGAutoDJStreamingStyleChanged(); };
     voice.visible = ^BOOL { return SGAutoMixCurrentStyle() != SGAutoMixCrossfade; };
 
-    NSString *note = SGAutoMixAccountAllows() ? nil : @"AutoMix needs Spotify Premium.";
-    SGModPage *page = [[SGModPage alloc] initWithTitle:@"AutoMix" intro:nil sections:@[
-        SGNotedSection(nil, @[toggle, style, character, overlap, blend, stretch, forceGapless, voice], note),
-        SGSection(nil, @[SGPageRow(@"Recent transitions",^{ return recentTransitions(); })]),
-    ] footer:@"Smart AutoDJ adapts each transition to the pair of songs. Auto mix means the next transition is ready. Mixing appears during a transition. Blend length controls Crossfade. Transition style applies to upcoming Smart AutoDJ plans. A transition already playing can finish."];
+    voice.waitsOn = SGKeyAutoMix;
+    NSArray *orders = @[@"Club", @"Spotify"];
+    SGModRow *order = SGMenuRow(@"Autoplay order", orders, ^NSString *{
+        return orders[SGDJClubOrderEnabled() ? 0 : 1];
+    }, ^(NSInteger choice) {
+        if ((choice == 0 || choice == 1) && SGDJClubOrderEnabled() != (choice == 0))
+            [NSUserDefaults.standardUserDefaults setBool:choice == 1 forKey:SGDJClubOrderOff];
+    });
+    order.waitsOn = SGKeyAutoMix;
+    order.visible = character.visible;
+    NSString *note = SGAutoMixAccountAllows() ? nil : @"AutoDJ requires Spotify Premium.";
+    NSString *feedback = [SGRepoURL stringByAppendingString:@"/issues/new/choose"];
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"AutoDJ" intro:nil sections:@[
+        SGNotedSection(nil, @[toggle, style], note),
+        SGNotedSection(@"Transitions", @[character, overlap, blend, order],
+            @"Smart AutoDJ adapts to each pair. Club can reorder upcoming autoplay recommendations. Choose Spotify to keep their order."),
+        SGSection(nil, @[SGWithSymbol(SGPageRow(@"Recent transitions", ^{ return recentTransitions(); }), @"clock.arrow.circlepath")]),
+        SGSection(@"Advanced", @[stretch, forceGapless, voice]),
+        SGSection(nil, @[SGLinkRow(@"AutoDJ feedback", @"Share a transition or suggest a collaboration", feedback)]),
+    ] footer:@"Auto mix means a transition is ready. Mixing means it has started."];
     weakPage = page;
     return page;
 }

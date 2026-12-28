@@ -411,15 +411,36 @@ static NSDictionary *OQCurrentPairAdmission(NSDictionary *queue,NSDictionary *s,
     !OQQueueHasUniqueOccurrence(queue,s[@"nextURI"],s[@"nextUID"]))) {
   answer[@"reason"]=@"manual-current-or-return-source-unverified";return answer;
  }
- // Early native Autoplay can contribute NEXT[0] while the original track
- // seed is still current. Match Spotify's explicit station to that seed.
- BOOL seedAutoplayEdge=manualContextTrack &&
-     [s[@"contextURI"]isEqual:s[@"uri"]] &&
+ // An ordered receipt binds CURRENT and the first recommendation to the
+ // live occurrence independently of the station's origin string. On 9.2.4
+ // Spotify can omit that string or use an opaque station identifier.
+ NSString *origin=firstMetadata[@"context_uri"];
+ NSString *seedURI=s[@"uri"];
+ BOOL isTrackSeed=kind==SGAutoDJContextTrack && OQTrackURI(seedURI) &&
+     [s[@"contextURI"]isEqual:seedURI];
+ NSString *seedStation=isTrackSeed?[@"spotify:station:" stringByAppendingString:[seedURI substringFromIndex:8]]:nil;
+ BOOL exactStation=[origin isEqual:seedStation];
+ NSDictionary *following=rows.count>1&&[rows[1] isKindOfClass:NSDictionary.class]?rows[1]:nil;
+ NSDictionary *followingMap=following[@"metadata"];
+ BOOL sameRecommendationSegment=[following[@"provider"]isEqual:@"autoplay"] &&
+     [following[@"kind"]isEqual:@"track"] && [following[@"initialSegment"]isEqual:@YES] &&
+     [following[@"structurallyComplete"]isEqual:@YES] &&
+     [followingMap[@"autoplay.is_autoplay"]isEqual:@"true"] &&
+     ((!origin&&!followingMap[@"context_uri"]) ||
+      ([origin hasPrefix:@"spotify:station:"] && ![origin hasPrefix:@"spotify:station:track:"] &&
+       [followingMap[@"context_uri"]isEqual:origin]));
+ BOOL portableSeed=[s[@"currentPairOnly"] isEqual:@YES] &&
+     [queue[@"currentProvider"] isEqual:@"context"] && isTrackSeed &&
+     (!queue[@"currentMetadata"][@"context_uri"] || manualContextTrack) &&
+     OQQueueHasUniqueOccurrence(queue,seedURI,s[@"uid"]) &&
+     OQQueueHasUniqueOccurrence(queue,s[@"nextURI"],s[@"nextUID"]) &&
+     (exactStation || [origin isEqual:seedURI] || sameRecommendationSegment);
+ BOOL seedAutoplayEdge=isTrackSeed &&
+     ((manualContextTrack && exactStation) || portableSeed) &&
      [queue[@"currentStructurallyComplete"]isEqual:@YES] &&
-     OQTrackURI(s[@"uri"]) && ![s[@"uri"]isEqual:s[@"nextURI"]] &&
+     ![seedURI isEqual:s[@"nextURI"]] &&
      [first[@"provider"]isEqual:@"autoplay"] &&
-     [firstMetadata[@"autoplay.is_autoplay"]isEqual:@"true"] &&
-     [firstMetadata[@"context_uri"]isEqual:[@"spotify:station:" stringByAppendingString:[s[@"uri"] substringFromIndex:8]]];
+     [firstMetadata[@"autoplay.is_autoplay"]isEqual:@"true"];
 
  // A one-song release and the last song of a longer catalogue share the
  // same boundary: Spotify supplies its first station track as the actual NEXT.
@@ -481,6 +502,12 @@ static NSDictionary *OQCurrentPairAdmission(NSDictionary *queue,NSDictionary *s,
  answer[@"deviceAudioVerified"]=@NO;
  if(manualCurrentEdge){
   answer[@"manualCurrentVerified"]=@YES;
+  if (manualReturnAutoplay && kind==SGAutoDJContextTrack && ![s[@"uri"] isEqual:s[@"nextURI"]] &&
+      [s[@"currentPairOnly"] isEqual:@YES] && [s[@"manualPairOnly"] isEqual:@YES] &&
+      OQReturnsToAutoplay(firstMetadata,s[@"contextURI"])) {
+   answer[@"manualTrackStationReturn"]=@YES;
+   answer[@"recommendationNextOrigin"]=firstMetadata[@"context_uri"];
+  }
   answer[@"reason"]=@"explicit-queued-current-and-exact-next";
   answer[@"providerPolicy"]=manualReturnAutoplay?@"manual-current-to-autoplay-next-zero-v1":
       manualReturnContext?@"manual-current-to-context-next-zero-v1":@"manual-current-to-queue-next-zero-v1";
@@ -1009,7 +1036,7 @@ NSDictionary *SGAutoDJOrderedPairRecipeEvidence(NSDictionary *queue,NSDictionary
 @implementation SGAutoDJOrderedQueue {
  NSDictionary*(^_snapshot)(void);double(^_clock)(void);id<SGAutoDJNativeTransport>_transport;id<SGAutoDJNativeLifetime>_lifetime;
  NSArray*_binding,*_shortRetryBinding;NSDictionary*_witness;NSUInteger _generation,_acceptedGeneration,_requests,_timeouts,_rejections,_cancellations;
- BOOL _pending;double _deadline,_receivedAt,_retryAt;NSString*_reason;
+ NSArray *_backoffTrack; BOOL _pending;double _deadline,_receivedAt,_retryAt;NSString*_reason;
 #if SG_DRIVER
  NSMutableArray *_diagnosticReadAttempts;NSMutableDictionary *_diagnosticActiveAttempt;NSUInteger _diagnosticAttemptSequence;
 #endif
@@ -1075,6 +1102,14 @@ NSDictionary *SGAutoDJOrderedPairRecipeEvidence(NSDictionary *queue,NSDictionary
 }
 - (BOOL)requestRefresh:(NSString**)error{
  NSAssert(NSThread.isMainThread,@"Main only");if(error)*error=nil;[self tick];double now=_clock?_clock():NAN;NSDictionary *requestSnapshot=_snapshot?_snapshot():nil;NSUInteger admissionGeneration=_generation;NSArray*binding=OQBinding(requestSnapshot);if(admissionGeneration!=_generation){if(error)*error=@"Ordered queue admission superseded";return NO;}
+ if (binding.count>=5 && !_pending) {
+    NSArray *track=@[binding[0],binding[1],binding[2],binding[3],binding[4]];
+    if (_backoffTrack && ![_backoffTrack isEqual:track]) {
+        _retryAt=0;
+        _shortRetryBinding=nil;
+    }
+    _backoffTrack=track;
+ }
  NSString *blockedReason=_pending?@"read-pending":!_transport?@"transport-unavailable":!binding?@"identity-unavailable":!isfinite(now)||now<0?@"clock-invalid":now<_retryAt?@"read-backoff":nil;
  if(blockedReason){
 #if SG_DRIVER

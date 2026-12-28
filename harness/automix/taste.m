@@ -1,0 +1,65 @@
+#import "Shared/AutoMix/SGAutoDJTaste.h"
+#include <assert.h>
+
+int main(void) { @autoreleasepool {
+    SGDJFeatures base={.span=24,.aligned=YES};
+    assert([SGDJClassify(base) isEqual:@"Long Blend"]);
+    SGDJFeatures c=base;
+    c.eq=YES; assert([SGDJClassify(c) isEqual:@"Bass Swap"]);
+    c.handoff=YES; assert([SGDJClassify(c) isEqual:@"Vocal Handoff"]);
+    c.clash=4; assert(![SGDJClassify(c) isEqual:@"Vocal Handoff"]);
+    c=base; c.span=6; c.hasEnergy=YES; c.energy=.45;
+    assert([SGDJClassify(c) isEqual:@"Drop Mix"]);
+    c=base; c.echo=YES; assert([SGDJClassify(c) isEqual:@"Echo Out"]);
+    c=base; c.overlay=YES; assert([SGDJClassify(c) isEqual:@"Mashup"]);
+    c.aligned=NO; assert(![SGDJClassify(c) isEqual:@"Mashup"]);
+    NSMutableArray *bins=[NSMutableArray array];
+    for (int i=0;i<5;i++) [bins addObject:@{@"time":@(i),@"value":@.05}];
+    assert(SGDJBacking(bins,.5,4.5));
+    assert(!SGDJBacking(bins,.5,5.5));
+    bins[2]=@{@"time":@2,@"value":@.9}; assert(!SGDJBacking(bins,.5,4.5));
+    [bins removeObjectAtIndex:2]; assert(!SGDJBacking(bins,.5,4.5));
+    NSDictionary *profile=@{@"style":@"Long Blend",@"votes":@{@"Long Blend":@3}};
+    assert(SGDJAdjustment(base,profile,YES)>SGDJAdjustment(base,@{},YES));
+    c=base; c.clash=6;
+    assert(SGDJAdjustment(c,profile,YES)==SGDJAdjustment(c,@{},YES));
+    assert(SGDJAdjustment(base,@{},YES)>SGDJAdjustment(c,@{},YES));
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d removeObjectForKey:SGDJTasteKey];
+    [d setBool:NO forKey:SGDJLearningOff];
+    for(int i=0;i<12;i++) SGDJVote(@"Bass Swap",1);
+    assert([SGDJProfile()[@"votes"][@"Bass Swap"] doubleValue]==5);
+    SGDJVote(@"Bass Swap",-.65);
+    assert([SGDJProfile()[@"votes"][@"Bass Swap"] doubleValue]<5);
+    [d setBool:YES forKey:SGDJLearningOff];
+    assert([SGDJProfile()[@"votes"] count]==0);
+    [d removeObjectForKey:SGDJTasteKey]; [d removeObjectForKey:SGDJLearningOff];
+    NSString *ab=SGDJFavoriteKey(@"test:a",@"test:b"),*ba=SGDJFavoriteKey(@"test:b",@"test:a");
+    assert(![ab isEqual:ba] && ![ab containsString:@"test:"]);
+    [d setObject:@{@"recipe":@"digest",@"style":@"Tape Stop",@"intensity":@.75} forKey:ab];
+    [d setObject:@"Automatic" forKey:SGDJStyleKey];
+    assert([SGDJPairProfile(@"test:a",@"test:b")[@"style"] isEqual:@"Tape Stop"]);
+    assert([SGDJPairProfile(@"test:b",@"test:a")[@"style"] isEqual:@"Automatic"]);
+    [d setObject:@"Flanger" forKey:SGDJStyleKey];
+    assert([SGDJPairProfile(@"test:a",@"test:b")[@"style"] isEqual:@"Flanger"]);
+    SGDJRemember(@"Drop Mix",27,.2); SGDJRemember(@"Echo Out",22,.2); SGDJRemember(@"Beat Roll",12,.2);
+    NSArray *lastTwo=@[@"Echo Out",@"Beat Roll"];
+    assert([SGDJProfile()[@"recent"] isEqual:lastTwo]);
+    [d setBool:YES forKey:SGDJLearningOff];
+    assert(![SGDJProfile()[@"recent"] count] && ![SGDJProfile()[@"seconds"] doubleValue]);
+    for (NSString *k in @[ab,SGDJStyleKey,SGDJRecentKey,SGDJLengthKey,SGDJLearningOff]) [d removeObjectForKey:k];
+    SGDJChooseOccurrence(@"Gate Chop",@"test:a",@"row-a",@"play-a");
+    assert([SGDJProfile()[@"style"] isEqual:@"Gate Chop"]);
+    assert([SGDJPairProfile(@"test:b",@"test:c")[@"style"] isEqual:@"Automatic"]);
+    assert(!SGDJExpireOccurrence(nil,nil,nil));
+    assert(!SGDJExpireOccurrence(@"test:a",@"row-a",@"play-a"));
+    SGDJChooseOccurrence(@"Beat Roll",@"test:a",@"row-a",@"play-a");
+    assert([SGDJProfile()[@"style"] isEqual:@"Beat Roll"]);
+    assert(SGDJExpireOccurrence(@"test:b",@"row-b",@"play-b"));
+    assert([SGDJProfile()[@"style"] isEqual:@"Automatic"]);
+    SGDJChooseOccurrence(@"Dub Delay",@"test:a",@"row-a",@"play-a");
+    assert(SGDJExpireOccurrence(@"test:a",@"row-a",@"repeat-a"));
+    assert([SGDJProfile()[@"style"] isEqual:@"Automatic"]);
+    puts("PASS selection overrides current song only and clears on next or repeat");
+    puts("PASS style scoring, missing data, clash protection, adaptive length, bounded learning, directed favorites");
+} }

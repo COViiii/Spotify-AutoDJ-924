@@ -1,3 +1,4 @@
+#import "Core/SGLanguage.h"
 #import "SGAutoDJTransitionPreview.h"
 
 @interface SGAutoDJPreviewController : UIViewController
@@ -23,21 +24,21 @@ static UILabel *previewLabel(UIFontTextStyle style) {
 @implementation SGAutoDJPreviewController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"Transition timing";
+    self.title=SGL(@"Transition timing");
     self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.lead=MIN(self.cueA,MAX(0,10-self.overlap));
     self.clockLabel=previewLabel(UIFontTextStyleTitle2);
     self.outLabel=previewLabel(UIFontTextStyleBody);
     self.inLabel=previewLabel(UIFontTextStyleBody);
     self.slider=[UISlider new];
-    self.slider.accessibilityLabel=@"Transition time";
+    self.slider.accessibilityLabel=SGL(@"Transition time");
     self.slider.maximumValue=self.lead+self.overlap;
     [self.slider addTarget:self action:@selector(scrub) forControlEvents:UIControlEventValueChanged];
     self.play=[UIButton buttonWithType:UIButtonTypeSystem];
-    [self.play setTitle:@"Play timing preview" forState:UIControlStateNormal];
+    [self.play setTitle:SGL(@"Play timing preview") forState:UIControlStateNormal];
     [self.play addTarget:self action:@selector(togglePreview) forControlEvents:UIControlEventTouchUpInside];
     UILabel *explanation=previewLabel(UIFontTextStyleFootnote);
-    explanation.text=[NSString stringWithFormat:@"Silent timing preview · %.1f s overlap%@",self.overlap,
+    explanation.text=[NSString stringWithFormat:SGL(@"Silent timing preview · %.1f s overlap%@"),self.overlap,
         self.technique.length ? [@" · " stringByAppendingString:self.technique] : @""];
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.clockLabel,self.outLabel,self.inLabel,
         self.slider,self.play,explanation]];
@@ -53,16 +54,16 @@ static UILabel *previewLabel(UIFontTextStyle style) {
 }
 - (void)updateLabels {
     double t=self.slider.value-self.lead;
-    self.clockLabel.text=t<-.005 ? [NSString stringWithFormat:@"Overlap in %.1f s",-t] :
-        [NSString stringWithFormat:@"Overlap %.1f / %.1f s",MAX(0,t),self.overlap];
+    self.clockLabel.text=t<-.005 ? [NSString stringWithFormat:SGL(@"Overlap in %.1f s"),-t] :
+        [NSString stringWithFormat:SGL(@"Overlap %.1f / %.1f s"),MAX(0,t),self.overlap];
     double sourceA=self.cueA+(t<0 ? t : t*self.outgoingSpan/self.overlap);
     self.outLabel.text=[NSString stringWithFormat:@"%@ · %@",self.outTitle,sourceTime(sourceA)];
-    self.inLabel.text=[NSString stringWithFormat:@"%@ · %@ %@",self.inTitle,t<0?@"enters at":@"entered at",sourceTime(self.cueB)];
+    self.inLabel.text=[NSString stringWithFormat:@"%@ · %@ %@",self.inTitle,t<0?SGL(@"enters at"):SGL(@"entered at"),sourceTime(self.cueB)];
     self.slider.accessibilityValue=self.clockLabel.text;
 }
 - (void)pausePreview {
     [self.display invalidate]; self.display=nil;
-    [self.play setTitle:@"Play timing preview" forState:UIControlStateNormal];
+    [self.play setTitle:SGL(@"Play timing preview") forState:UIControlStateNormal];
 }
 - (void)scrub { [self pausePreview]; [self updateLabels]; }
 - (void)advance {
@@ -74,10 +75,11 @@ static UILabel *previewLabel(UIFontTextStyle style) {
     if (self.display) { [self pausePreview]; return; }
     if (self.slider.value>=self.slider.maximumValue) self.slider.value=0;
     self.startedAt=CACurrentMediaTime()-self.slider.value;
+    // repeats: the silent preview has no player clock; ends on pause, completion or dismissal
     self.display=[CADisplayLink displayLinkWithTarget:self selector:@selector(advance)];
     self.display.preferredFramesPerSecond=10;
     [self.display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    [self.play setTitle:@"Pause" forState:UIControlStateNormal];
+    [self.play setTitle:SGL(@"Pause") forState:UIControlStateNormal];
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];

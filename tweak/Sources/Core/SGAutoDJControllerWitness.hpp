@@ -1,4 +1,5 @@
 #pragma once
+#include "SGAutoDJImageProfile.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -62,14 +63,22 @@ inline StringPresence stringPresence(Read read,void *ctx,uintptr_t object,uintpt
     s.known=true;s.nonempty=count!=0;return s;
 }
 inline Snapshot capture(const Proof &proof,uintptr_t controller,Read read,void *ctx) noexcept {
-    Snapshot s;constexpr uint8_t uuid[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
-    if(!proof.coreOwnerHeld||!proof.expectedSessionMatches||!proof.imageBase||proof.imageBase%4096||!controller||controller%8||std::memcmp(proof.uuid,uuid,16))return s;
+    Snapshot s;
+    const auto kind = sg_autodj_profile::kindForUUID(proof.uuid);
+    if(!proof.coreOwnerHeld||!proof.expectedSessionMatches||!proof.imageBase||proof.imageBase%4096||!controller||controller%8||kind==sg_autodj_profile::Kind::Unknown)return s;
+    const bool is924 = (kind == sg_autodj_profile::Kind::Spotify924);
     uintptr_t table=0,method=0,source=0,config=0;
-    if(!add(proof.imageBase,0xCA41820,table)||!add(proof.imageBase,0x3AEFD7C,method)||!add(proof.imageBase,0x2200B14,source)||!add(proof.imageBase,0x697FC20,config))return s;
+    const uintptr_t tableOff = is924 ? 0xDD4ECC8 : 0xCA41820;
+    const uintptr_t methodOff = is924 ? 0x80E4768 : 0x3AEFD7C;
+    const uintptr_t sourceOff = is924 ? 0x7534E94 : 0x2200B14;
+    const uintptr_t configOff = is924 ? 0x59594A4 : 0x697FC20;
+    if(!add(proof.imageBase,tableOff,table)||!add(proof.imageBase,methodOff,method)||!add(proof.imageBase,sourceOff,source)||!add(proof.imageBase,configOff,config))return s;
     uintptr_t actual=0;
     if(!copy(read,ctx,controller,0,&actual,8)||actual!=table)return s;
     const uintptr_t offsets[3]={0x38,0xC0,0x88};const uintptr_t entries[3]={method,source,config};
-    const uint32_t prologues[3][2]={{0xA9BA6FFC,0xA90167FA},{0xD102C3FF,0xA9075FF8},{0xAA0203E1,0x1741C28D}};
+    const uint32_t prologues9190[3][2]={{0xA9BA6FFC,0xA90167FA},{0xD102C3FF,0xA9075FF8},{0xAA0203E1,0x1741C28D}};
+    const uint32_t prologues924[3][2]={{0xAA1E03E2,0x94A444FB},{0xD102C3FF,0xA9075FF8},{0xAA0203E1,0x1491B6F4}};
+    const auto &prologues = is924 ? prologues924 : prologues9190;
     for(size_t i=0;i<3;++i){uint32_t words[2]={};
         if(!copy(read,ctx,table,offsets[i],&actual,8)||actual!=entries[i]||!copy(read,ctx,actual,0,words,8)||std::memcmp(words,prologues[i],8))return s;
     }

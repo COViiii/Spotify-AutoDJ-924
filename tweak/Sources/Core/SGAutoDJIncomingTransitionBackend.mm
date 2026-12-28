@@ -1,5 +1,6 @@
 #import "SGAutoDJIncomingTransitionBackend.h"
 #import "SGAutoDJControlEpoch.h"
+#include "SGAutoDJImageProfile.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -14,25 +15,51 @@
 namespace {
 static_assert(sizeof(vm_address_t)==sizeof(uintptr_t), "64-bit native VM API");
 constexpr uintptr_t preferredBase=0x100000000;
-constexpr uint8_t expectedUUID[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
-constexpr uintptr_t outerTable=0x10CA554F0;
-constexpr uintptr_t pendingTable=0x10CA55AC8,pendingEntry=0x10975C234,pendingReadReturn=0x100C0FD5C;
-constexpr uintptr_t advanceTable=0x10CA55B10,advanceEntry=0x10975C3E4,advanceReadReturn=0x105150280;
-constexpr uintptr_t advanceLoadCurrent=0x107005B2C,advanceProviderCall=0x10563E7CC,advanceProviderThunk=0x10975AAC0;
-constexpr uintptr_t metadataCreate=0x102D72658,metadataMove=0x104631358,metadataDestroy=0x10211535C;
-constexpr uint32_t pendingCode[]={0xA9BD6FFC,0xA9014FF4,0xA9027BFD,0x910083FD,0xD136C3FF,0xAA0803F3};
+struct IncomingProfile {
+    uintptr_t outerTable;
+    uintptr_t pendingTable,pendingEntry,pendingReadReturn;
+    uintptr_t advanceTable,advanceEntry,advanceReadReturn;
+    uintptr_t advanceLoadCurrent,advanceProviderCall,advanceProviderThunk;
+    uintptr_t metadataCreate,metadataMove,metadataDestroy;
+    uint32_t pendingCode[6],advanceEntryCode[6],advanceLoadCurrentCode[8];
+    uint32_t advanceProviderCode[7],advanceWrapperCode[6];
+    size_t outerActiveOffset,pendingStride,pendingBeginOffset,pendingEndOffset,destinationOverlayOffset;
+};
+constexpr IncomingProfile kProfile9190={
+    0x10CA554F0,
+    0x10CA55AC8,0x10975C234,0x100C0FD5C,
+    0x10CA55B10,0x10975C3E4,0x105150280,
+    0x107005B2C,0x10563E7CC,0x10975AAC0,
+    0x102D72658,0x104631358,0x10211535C,
+    {0xA9BD6FFC,0xA9014FF4,0xA9027BFD,0x910083FD,0xD136C3FF,0xAA0803F3},
+    {0xA9BB6FFC,0xA9015FF8,0xA90257F6,0xA9034FF4,0xA9047BFD,0x910103FD},
+    {0xA9BC5FF8,0xA90157F6,0xA9024FF4,0xA9037BFD,0x9100C3FD,0xD13443FF,0xAA0003F3,0x3955C028},
+    {0x910003E8,0x91034020,0xAA0203E1,0xAA0303E2,0xAA0403E3,0xAA0503E4,0x97EC46A1},
+    {0xD10083FF,0xA9017BFD,0x910043FD,0xB81FC3A3,0xD10013A3,0x95182A11},
+    0x790,0x570,0x578,0x580,0xA8
+};
+constexpr IncomingProfile kProfile924={
+    0x10DD60950,
+    0x10DD60F10,0x1034C29EC,0x108079C54,
+    0x10DD60F58,0x10156CC7C,0x1069FBDA4,
+    0x101363360,0x101363384,0x10079AD38,
+    0x105D7AE44,0x108D0E204,0x1059AF5E8,
+    {0xA9BD6FFC,0xA9014FF4,0xA9027BFD,0x910083FD,0xD13F43FF,0xAA0803F3},
+    {0xA9BB67FA,0xA9015FF8,0xA90257F6,0xA9034FF4,0xA9047BFD,0x910103FD},
+    {0xA9BD57F6,0xA9014FF4,0xA9027BFD,0x910083FD,0xD11F83FF,0xAA0003F3,0x397E2428,0x36000328},
+    {0x910003E8,0x91034020,0xAA0203E1,0xAA0303E2,0xAA0403E3,0xAA0503E4,0x955A627C},
+    {0xD10083FF,0xA9017BFD,0x910043FD,0xB81FC3A3,0xD10013A3,0x96767BE6},
+    0x818,0x5F8,0x600,0x608,0x130
+};
 constexpr uint32_t createCode[]={0xD10083FF,0xA9017BFD,0x910043FD,0xF9400029,0xF9400048};
 constexpr uint32_t moveCode[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3};
 constexpr uint32_t destroyCode[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0xA9400801};
-constexpr uint32_t advanceEntryCode[]={0xA9BB6FFC,0xA9015FF8,0xA90257F6,0xA9034FF4,0xA9047BFD,0x910103FD};
-constexpr uint32_t advanceLoadCurrentCode[]={0xA9BC5FF8,0xA90157F6,0xA9024FF4,0xA9037BFD,0x9100C3FD,0xD13443FF,0xAA0003F3,0x3955C028};
-constexpr uint32_t advanceProviderCode[]={0x910003E8,0x91034020,0xAA0203E1,0xAA0303E2,0xAA0403E3,0xAA0503E4,0x97EC46A1};
-constexpr uint32_t advanceWrapperCode[]={0xD10083FF,0xA9017BFD,0x910043FD,0xB81FC3A3,0xD10013A3,0x95182A11};
 constexpr uint32_t advanceThunkCode[]={0xF9400C00,0xB4000080,0xF9400009,0xF9401925,0xD61F00A0};
 
 struct Image {
     uintptr_t base=0;
     const mach_header_64 *header=nullptr;
+    const IncomingProfile *profile=&kProfile9190;
     bool verified=false;
     uintptr_t address(uintptr_t va) const { return base+va-preferredBase; }
     bool contains(uintptr_t address,size_t bytes,bool code) const {
@@ -56,15 +83,17 @@ struct Image {
 Image nativeImage(){
     Image result;auto *header=reinterpret_cast<const mach_header_64 *>(_dyld_get_image_header(0));
     if(!header||header->magic!=MH_MAGIC_64||header->filetype!=MH_EXECUTE||header->ncmds>4096||header->sizeofcmds>1024*1024)return result;
-    const uint8_t *p=reinterpret_cast<const uint8_t *>(header+1);size_t left=header->sizeofcmds;bool uuid=false,text=false;
+    const uint8_t *p=reinterpret_cast<const uint8_t *>(header+1);size_t left=header->sizeofcmds;sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;bool text=false;
     for(uint32_t i=0;i<header->ncmds;++i){
         if(left<sizeof(load_command))return Image{};const auto *command=reinterpret_cast<const load_command *>(p);
         if(command->cmdsize<sizeof(load_command)||command->cmdsize>left)return Image{};
-        if(command->cmd==LC_UUID){if(command->cmdsize<sizeof(uuid_command))return Image{};uuid=!std::memcmp(reinterpret_cast<const uuid_command *>(p)->uuid,expectedUUID,sizeof(expectedUUID));}
+        if(command->cmd==LC_UUID){if(command->cmdsize<sizeof(uuid_command))return Image{};kind=sg_autodj_profile::kindForUUID(reinterpret_cast<const uuid_command *>(p)->uuid);}
         if(command->cmd==LC_SEGMENT_64){if(command->cmdsize<sizeof(segment_command_64))return Image{};const auto *segment=reinterpret_cast<const segment_command_64 *>(p);if(!std::strncmp(segment->segname,"__TEXT",16))text=segment->vmaddr==preferredBase;}
         p+=command->cmdsize;left-=command->cmdsize;
     }
-    result.header=header;result.base=reinterpret_cast<uintptr_t>(header);result.verified=uuid&&text;return result;
+    if(kind==sg_autodj_profile::Kind::Spotify9190)result.profile=&kProfile9190;
+    else if(kind==sg_autodj_profile::Kind::Spotify924)result.profile=&kProfile924;
+    result.header=header;result.base=reinterpret_cast<uintptr_t>(header);result.verified=kind!=sg_autodj_profile::Kind::Unknown&&text;return result;
 }
 template<class T> bool readAt(uintptr_t address,size_t offset,T&out){
     if(!address||address>UINTPTR_MAX-offset||address+offset>UINTPTR_MAX-sizeof(T))return false;
@@ -103,7 +132,13 @@ bool readMetadata(uintptr_t map,std::vector<MetadataRow>&rows){
         if(!readString(row,512,key)||!readString(row+0x18,65536,value)||key.empty()||(!rows.empty()&&rows.back().first>=key)||key.size()+value.size()>512*1024-total)return false;
         total+=key.size()+value.size();rows.emplace_back(std::move(key),std::move(value));}return true;
 }
-bool incomingFadeKey(const std::string&key){return key.compare(0,sizeof("audio.fade_in_")-1,"audio.fade_in_")==0;}
+// Spotify schedules the second deck from fade_overlap, independently
+// of the fade-in envelope. Transfer the two together on this exact pair.
+bool incomingFadeKey(const std::string&key){
+    // The prior recipe's speed ramp can outlive the old fade. Carry the
+    // speed key (including its absence) with the exact incoming envelope.
+    return key=="audio.speed_automation" || key=="audio.fade_overlap" || key.compare(0,sizeof("audio.fade_in_")-1,"audio.fade_in_")==0;
+}
 bool readIncomingFadeSnapshot(NSDictionary<NSString*,NSData*>*dictionary,std::vector<MetadataRow>&rows){
     if(!dictionary.count||dictionary.count>64)return false;size_t total=0;
     for(NSString*name in dictionary){const char*key=name.UTF8String;NSData*value=dictionary[name];
@@ -153,29 +188,31 @@ bool installProviderSlot(uintptr_t table,uintptr_t entry,uintptr_t forward,std::
     if(actual!=target)return false;original.store(target,std::memory_order_release);return replaceSlot(slot,target,forward);
 }
 bool installPendingProjection(){
-    if(!image.verified||!verifiedCode(pendingEntry,pendingCode)||!verifiedCode(metadataCreate,createCode)||!verifiedCode(metadataMove,moveCode)||!verifiedCode(metadataDestroy,destroyCode))return false;
-    if(!installProviderSlot(pendingTable,pendingEntry,reinterpret_cast<uintptr_t>(&SGAutoDJIncomingTransitionPendingForwarder),pendingOriginal))return false;
-    const bool advanceReady=verifiedCode(advanceEntry,advanceEntryCode)&&verifiedCode(advanceLoadCurrent,advanceLoadCurrentCode)&&
-        verifiedCode(advanceProviderCall,advanceProviderCode)&&verifiedCode(advanceReadReturn-sizeof(advanceWrapperCode),advanceWrapperCode)&&
-        verifiedCode(advanceProviderThunk,advanceThunkCode)&&installProviderSlot(advanceTable,advanceEntry,
+    const auto &prof=*image.profile;
+    if(!image.verified||!verifiedCode(prof.pendingEntry,prof.pendingCode)||!verifiedCode(prof.metadataCreate,createCode)||!verifiedCode(prof.metadataMove,moveCode)||!verifiedCode(prof.metadataDestroy,destroyCode))return false;
+    if(!installProviderSlot(prof.pendingTable,prof.pendingEntry,reinterpret_cast<uintptr_t>(&SGAutoDJIncomingTransitionPendingForwarder),pendingOriginal))return false;
+    const bool advanceReady=verifiedCode(prof.advanceEntry,prof.advanceEntryCode)&&verifiedCode(prof.advanceLoadCurrent,prof.advanceLoadCurrentCode)&&
+        verifiedCode(prof.advanceProviderCall,prof.advanceProviderCode)&&verifiedCode(prof.advanceReadReturn-sizeof(prof.advanceWrapperCode),prof.advanceWrapperCode)&&
+        verifiedCode(prof.advanceProviderThunk,advanceThunkCode)&&installProviderSlot(prof.advanceTable,prof.advanceEntry,
             reinterpret_cast<uintptr_t>(&SGAutoDJIncomingTransitionAdvanceForwarder),advanceOriginal);
     advanceReaderVerified.store(advanceReady,std::memory_order_release);return true;
 }
 const char*projectPending(void*owner,uintptr_t outer,uintptr_t result,bool advance){
-    const size_t providerOffset=advance?0xE8:0x108;const uintptr_t providerTable=advance?advanceTable:pendingTable;uintptr_t provider=0;uint8_t active=0;
-    if(!hasTable(outer,outerTable)||!hasTable(reinterpret_cast<uintptr_t>(owner),providerTable)||!readAt(outer,providerOffset,provider)||
-       provider!=reinterpret_cast<uintptr_t>(owner)||!readAt(outer,0x790,active)||active!=1||outer>UINTPTR_MAX-0x230)return "current-owner-unverified";
+    const auto &prof=*image.profile;
+    const size_t providerOffset=advance?0xE8:0x108;const uintptr_t providerTable=advance?prof.advanceTable:prof.pendingTable;uintptr_t provider=0;uint8_t active=0;
+    if(!hasTable(outer,prof.outerTable)||!hasTable(reinterpret_cast<uintptr_t>(owner),providerTable)||!readAt(outer,providerOffset,provider)||
+       provider!=reinterpret_cast<uintptr_t>(owner)||!readAt(outer,prof.outerActiveOffset,active)||active!=1||outer>UINTPTR_MAX-0x230)return "current-owner-unverified";
     if(pendingPlan.revision!=SGAutoDJControlEpochRead()||clock_gettime_nsec_np(CLOCK_UPTIME_RAW)>=pendingPlan.expiresAt){pendingArmed.store(false,std::memory_order_release);return "control-stale";}
     std::string uri,uid;if(!readString(outer+0x200,36,uri)||!readString(outer+0x218,256,uid))return "current-occurrence-unreadable";
     if(uri==pendingPlan.nextURI&&uid==pendingPlan.nextUID){pendingArmed.store(false,std::memory_order_release);return "incoming-occurrence-promoted";}
     if(uri!=pendingPlan.currentURI||uid!=pendingPlan.currentUID)return "current-occurrence-mismatch";
     uintptr_t destination=0;
-    if(advance){uint8_t currentPresent=0;if(!readAt(result,0x570,currentPresent)||currentPresent!=1)return "advance-current-row-unavailable";destination=result;}
-    else{uintptr_t end=0;constexpr size_t stride=0x570;
-        if(!readAt(result,0x578,destination)||!readAt(result,0x580,end)||!destination||destination%8||end<destination||end-destination<stride||(end-destination)%stride||(end-destination)/stride>256)return "pending-vector-unverified";}
-    if(!destination||destination>UINTPTR_MAX-0x570||!readString(destination,36,uri)||!readString(destination+0x18,256,uid)||uri!=pendingPlan.nextURI||uid!=pendingPlan.nextUID)
+    if(advance){uint8_t currentPresent=0;if(!readAt(result,prof.pendingStride,currentPresent)||currentPresent!=1)return "advance-current-row-unavailable";destination=result;}
+    else{uintptr_t end=0;const size_t stride=prof.pendingStride;
+        if(!readAt(result,prof.pendingBeginOffset,destination)||!readAt(result,prof.pendingEndOffset,end)||!destination||destination%8||end<destination||end-destination<stride||(end-destination)%stride||(end-destination)/stride>256)return "pending-vector-unverified";}
+    if(!destination||destination>UINTPTR_MAX-prof.pendingStride||!readString(destination,36,uri)||!readString(destination+0x18,256,uid)||uri!=pendingPlan.nextURI||uid!=pendingPlan.nextUID)
         return advance?"advance-occurrence-mismatch":"first-forward-occurrence-mismatch";
-    std::vector<MetadataRow>metadata,overlay;if(!readMetadata(destination+0x30,metadata)||!readMetadata(destination+0xa8,overlay))return "pending-map-unreadable";
+    std::vector<MetadataRow>metadata,overlay;if(!readMetadata(destination+0x30,metadata)||!readMetadata(destination+prof.destinationOverlayOffset,overlay))return "pending-map-unreadable";
     if(std::any_of(overlay.begin(),overlay.end(),[](const MetadataRow&row){return incomingFadeKey(row.first);}))return "pending-overlay-has-fade";
     std::vector<MetadataRow>baseline;for(const auto&row:metadata)if(incomingFadeKey(row.first))baseline.push_back(row);
     if(baseline!=pendingPlan.baseline)return "pending-incoming-fade-baseline-mismatch";
@@ -183,11 +220,11 @@ const char*projectPending(void*owner,uintptr_t outer,uintptr_t result,bool advan
     metadata.erase(std::remove_if(metadata.begin(),metadata.end(),[](const MetadataRow&row){return incomingFadeKey(row.first);}),metadata.end());
     metadata.insert(metadata.end(),pendingPlan.projected.begin(),pendingPlan.projected.end());std::sort(metadata.begin(),metadata.end());
     using Create=void(*)(void*,const MetadataRow*const*,const MetadataRow*const*);using Move=void(*)(void*,void*);using Destroy=void(*)(void*);
-    struct NativeMap{MetadataHeader bytes;Destroy destroy;bool live=false;~NativeMap()noexcept{if(live)destroy(&bytes);}}projected{{},reinterpret_cast<Destroy>(image.address(metadataDestroy))};
-    const MetadataRow*begin=metadata.data(),*finish=begin+metadata.size();reinterpret_cast<Create>(image.address(metadataCreate))(&projected.bytes,&begin,&finish);projected.live=true;
+    struct NativeMap{MetadataHeader bytes;Destroy destroy;bool live=false;~NativeMap()noexcept{if(live)destroy(&bytes);}}projected{{},reinterpret_cast<Destroy>(image.address(prof.metadataDestroy))};
+    const MetadataRow*begin=metadata.data(),*finish=begin+metadata.size();reinterpret_cast<Create>(image.address(prof.metadataCreate))(&projected.bytes,&begin,&finish);projected.live=true;
     std::vector<MetadataRow>copied;if(!readMetadata(reinterpret_cast<uintptr_t>(&projected.bytes),copied)||copied!=metadata)return "pending-copy-mismatch";
     if(!pendingArmed.load(std::memory_order_acquire)||pendingPlan.revision!=SGAutoDJControlEpochRead())return "control-stale";
-    reinterpret_cast<Move>(image.address(metadataMove))(reinterpret_cast<void*>(destination+0x30),&projected.bytes);
+    reinterpret_cast<Move>(image.address(prof.metadataMove))(reinterpret_cast<void*>(destination+0x30),&projected.bytes);
     std::vector<MetadataRow>returned;
     if(!readMetadata(destination+0x30,returned)||returned!=metadata)return advance?"advance-returned-map-readback-mismatch":"pending-returned-map-readback-mismatch";
     recordProviderEvent(advance);
@@ -196,7 +233,8 @@ const char*projectPending(void*owner,uintptr_t outer,uintptr_t result,bool advan
     return advance?"advance-incoming-fade-projected":"incoming-fade-projected";
 }
 void projectProviderResult(void*owner,void*result,uintptr_t outer,uintptr_t returnPC,bool advance){
-    if(!pendingArmed.load(std::memory_order_acquire)||returnPC!=image.address(advance?advanceReadReturn:pendingReadReturn)||
+    const auto &prof=*image.profile;
+    if(!pendingArmed.load(std::memory_order_acquire)||returnPC!=image.address(advance?prof.advanceReadReturn:prof.pendingReadReturn)||
        (advance&&!advanceReaderVerified.load(std::memory_order_acquire)))return;
     if(pendingLock.test_and_set(std::memory_order_acquire))return;
     if(pendingArmed.load(std::memory_order_relaxed)){(advance?advanceCalls:pendingCalls).fetch_add(1,std::memory_order_relaxed);
@@ -233,6 +271,16 @@ NSString *SGAutoDJIncomingTransitionArm(uint64_t revision,const char*currentURI,
     if(!planID)return @"pending-provider-plan-generation-exhausted";
     PendingPlan plan{currentURI,currentUID,nextURI,nextUID,revision,planID,expiresAt,{},{}};
     if(!readIncomingFadeSnapshot(baseline,plan.baseline)||!readIncomingFadeSnapshot(projected,plan.projected))return @"pending-provider-incoming-fade-unverified";
+    if (baseline[@"audio.fade_overlap"] && !projected[@"audio.fade_overlap"])
+        return @"pending-provider-missing-overlap";
+    for (const auto &row : plan.projected) if (row.first=="audio.fade_overlap") {
+        const auto &v=row.second;
+        if (v.empty() || v.size()>5 || v.find_first_not_of("0123456789")!=std::string::npos)
+            return @"pending-provider-invalid-overlap";
+        int ms=0;
+        for (char digit : v) ms=10*ms+(digit-'0');
+        if (ms<250 || ms>32000) return @"pending-provider-overlap-out-of-range";
+    }
     if(plan.currentURI.size()!=36||plan.nextURI.size()!=36||plan.currentUID.empty()||plan.nextUID.empty()||plan.currentUID.size()>256||plan.nextUID.size()>256||plan.currentUID==plan.nextUID)
         return @"pending-provider-identity-invalid";
     if(pendingLock.test_and_set(std::memory_order_acquire))return @"pending-provider-busy";pendingArmed.store(false,std::memory_order_release);

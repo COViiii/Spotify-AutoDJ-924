@@ -43,6 +43,8 @@ typedef NS_ENUM(NSInteger, SGAutoDJRecipeLeaseOutcome) {
 - (BOOL)hasConfirmedPublicationForOwnedTrack:(NSDictionary *)track;
 // Caller must have a confirmed, occurrence-bound native queue removal. Absence
 // in the lease's projected records alone is insufficient. No restore receipt.
+- (BOOL)canReleaseUnappliedOutgoing:(NSDictionary *)track;
+- (BOOL)releaseUnappliedOutgoing:(NSDictionary *)track;
 - (BOOL)retireRemovedTrack:(NSDictionary *)track;
 - (void)completeOperationID:(NSNumber *)operationID outcome:(SGAutoDJRecipeLeaseOutcome)outcome;
 // Positive terminal evidence for this exact RESTORE operation only: operationID,

@@ -12,7 +12,7 @@
 %end
 
 %ctor {
-    if (!NO) return;
+    if (!SGCoviSpoofPremiumEnabled()) return;
     %init;
     SGRequireClasses(@[@"_TtC31Preferences_CorePreferencesImpl28SPTPreferencesImplementation"]);
 }

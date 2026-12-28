@@ -1,5 +1,6 @@
 #import "SGAutoDJOutgoingTransitionBackend.h"
 #import "SGAutoDJControlEpoch.h"
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJOutgoingRetentionPolicy.hpp"
 #include "SGAutoDJNativeReverbBaseAudition.hpp"
 #include <algorithm>
@@ -21,34 +22,62 @@
 namespace {
 static_assert(sizeof(vm_address_t)==sizeof(uintptr_t), "64-bit native VM API");
 constexpr uintptr_t base=0x100000000;
-constexpr uint8_t uuid[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
-constexpr uintptr_t outerTable=0x10CA554F0, engineTable=0x10CA2A038, playerTable=0x10CA2A8C8, attacherTable=0x10CA2A330;
-constexpr uintptr_t routingFactoryTable=0x10CA554B0, routingFactoryGetter=0x1001B43EC;
+struct OutgoingProfile {
+    uintptr_t outerTable,engineTable,playerTable,attacherTable;
+    uintptr_t routingFactoryTable,routingFactoryGetter;
+    uint32_t routingFactoryCode[3];
+    uintptr_t routingPlayerTable,routingMetadataUpdate;
+    uintptr_t audioMetadataApply,currentTrackInfoUpdate;
+    uintptr_t metadataCreate,metadataMove,metadataDestroy;
+    uintptr_t copyAudio,destroyAudio,copySource,destroySource,parseMetadata;
+    uint32_t copySourceCode[5],destroySourceCode[5];
+    uintptr_t sourceWholeTable,sourceWholeEntry,sourceSizedTable,sourceSizedEntry;
+    size_t outerActiveOffset,outerOverlayOffset,sourceBytes;
+};
+constexpr OutgoingProfile kProfile9190={
+    0x10CA554F0,0x10CA2A038,0x10CA2A8C8,0x10CA2A330,
+    0x10CA554B0,0x1001B43EC,
+    {0x91004001,0xAA0803E0,0x15EB11CD},
+    0x10CA55910,0x1085163C0,
+    0x102210484,0x103558044,
+    0x102D72658,0x104631358,0x10211535C,
+    0x1056A2ED8,0x1040235D4,0x106D92BBC,0x1046954FC,0x10354FB34,
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0103F4,0x94B60E40},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91030000},
+    0x10CA7AED8,0x101526500,0x10CA7AEE8,0x101C58128,
+    0x790,0xEC0,0x470
+};
+constexpr OutgoingProfile kProfile924={
+    0x10DD60950,0x10DD28C90,0x10DD29510,0x10DD28F88,
+    0x10DD60910,0x10644F658,
+    {0x91004001,0xAA0803E0,0x14A8D82D},
+    0x10DD60D58,0x102647894,
+    0x10729BC6C,0x107351A64,
+    0x105D7AE44,0x108D0E204,0x1059AF5E8,
+    0x1019F7338,0x10585C820,0x106AE9D74,0x1007D82B4,0x10807B700,
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0x94FA2A91,0x94FF32BA},
+    {0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91052000},
+    0x10DD887C8,0x10645F600,0x10DD887D8,0x102EEE870,
+    0x818,0xFD0,0x4F8
+};
 constexpr size_t routingFactorySlot=0x28;
-constexpr uint32_t routingFactoryCode[]={0x91004001,0xAA0803E0,0x15EB11CD};
-constexpr uintptr_t routingPlayerTable=0x10CA55910, routingMetadataUpdate=0x1085163C0;
 constexpr size_t routingMetadataSlot=0x58;
 constexpr uint32_t routingMetadataCode[]={0xF940B000,0xF9400008,0xF9402D02,0xD61F0040};
-constexpr uintptr_t audioMetadataApply=0x102210484;
 constexpr size_t audioMetadataApplySlot=0xE8;
 constexpr uint32_t audioMetadataApplyCode[]={0xA9BD6FFC,0xA9014FF4};
-constexpr uintptr_t currentTrackInfoUpdate=0x103558044;
 constexpr uint32_t currentTrackInfoUpdateCode[]={0xA9BC6FFC,0xA90157F6,0xA9024FF4,0xA9037BFD};
-constexpr uintptr_t metadataCreate=0x102D72658, metadataMove=0x104631358, metadataDestroy=0x10211535C;
 constexpr uint32_t createCode[]={0xD10083FF,0xA9017BFD,0x910043FD,0xF9400029,0xF9400048};
 constexpr uint32_t moveCode[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3};
 constexpr uint32_t destroyCode[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0xA9400801};
-constexpr uintptr_t copyAudio=0x1056A2ED8,destroyAudio=0x1040235D4;
 constexpr uint32_t copyAudioCode[]={0xA9BE4FF4,0xA9017BFD,0x910043FD};
 constexpr uint32_t destroyAudioCode[]={0xA9BE4FF4,0xA9017BFD};
-constexpr uintptr_t sourceWholeTable=0x10CA7AED8, sourceWholeEntry=0x101526500;
 constexpr uint32_t sourceWholeCode[]={0xD100C3FF,0xA9014FF4,0xA9027BFD};
-constexpr uintptr_t sourceSizedTable=0x10CA7AEE8, sourceSizedEntry=0x101C58128;
 constexpr uint32_t sourceSizedCode[]={0xD10183FF,0xA9025FF8,0xA90357F6};
 
 struct Image {
     uintptr_t base=0;
     const mach_header_64 *header=nullptr;
+    const OutgoingProfile *profile=&kProfile9190;
     bool verified=false;
     uintptr_t address(uintptr_t va) const { return base+va-::base; }
     bool contains(uintptr_t p,size_t n,bool code) const {
@@ -72,15 +101,17 @@ struct Image {
 Image nativeImage(){
     Image result;auto *header=reinterpret_cast<const mach_header_64 *>(_dyld_get_image_header(0));
     if(!header||header->magic!=MH_MAGIC_64||header->filetype!=MH_EXECUTE||header->ncmds>4096||header->sizeofcmds>1024*1024)return result;
-    const uint8_t *p=reinterpret_cast<const uint8_t *>(header+1);size_t left=header->sizeofcmds;bool uuidMatch=false,text=false;
+    const uint8_t *p=reinterpret_cast<const uint8_t *>(header+1);size_t left=header->sizeofcmds;sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;bool text=false;
     for(uint32_t i=0;i<header->ncmds;++i){
         if(left<sizeof(load_command))return Image{};const auto *command=reinterpret_cast<const load_command *>(p);
         if(command->cmdsize<sizeof(load_command)||command->cmdsize>left)return Image{};
-        if(command->cmd==LC_UUID){if(command->cmdsize<sizeof(uuid_command))return Image{};uuidMatch=!std::memcmp(reinterpret_cast<const uuid_command *>(p)->uuid,uuid,sizeof(uuid));}
+        if(command->cmd==LC_UUID){if(command->cmdsize<sizeof(uuid_command))return Image{};kind=sg_autodj_profile::kindForUUID(reinterpret_cast<const uuid_command *>(p)->uuid);}
         if(command->cmd==LC_SEGMENT_64){if(command->cmdsize<sizeof(segment_command_64))return Image{};const auto *segment=reinterpret_cast<const segment_command_64 *>(p);if(!std::strncmp(segment->segname,"__TEXT",16))text=segment->vmaddr==::base;}
         p+=command->cmdsize;left-=command->cmdsize;
     }
-    result.header=header;result.base=reinterpret_cast<uintptr_t>(header);result.verified=uuidMatch&&text;return result;
+    if(kind==sg_autodj_profile::Kind::Spotify9190)result.profile=&kProfile9190;
+    else if(kind==sg_autodj_profile::Kind::Spotify924)result.profile=&kProfile924;
+    result.header=header;result.base=reinterpret_cast<uintptr_t>(header);result.verified=kind!=sg_autodj_profile::Kind::Unknown&&text;return result;
 }
 template<class T> bool readAt(uintptr_t p,size_t offset,T &out){
     if(!p||p>UINTPTR_MAX-offset||p+offset>UINTPTR_MAX-sizeof(T))return false;
@@ -261,13 +292,14 @@ void snapshotCompiledCutoff(uintptr_t attacher, Snapshot &s) {
 #endif
 Snapshot snapshotPlayer(uintptr_t player, uintptr_t expectedContext = 0, uintptr_t expectedAttacher = 0) {
     Snapshot s;
-    if (!hasTable(player, playerTable)) return s;
+    const auto &prof=*image.profile;
+    if (!hasTable(player, prof.playerTable)) return s;
     s.playerVerified = true;
     s.attemptedKnown = readAt(player,0x1390,s.attempted);
     uintptr_t context = 0, attacher = 0;
     if (!readAt(player,0xE28,context) || (expectedContext && context!=expectedContext) ||
         !readAt(context,0x10,attacher) || (expectedAttacher && attacher!=expectedAttacher) ||
-        !hasTable(attacher,attacherTable)) return s;
+        !hasTable(attacher,prof.attacherTable)) return s;
     if (!readAt(attacher,0x850,s.incoming) || !readAt(attacher,0x858,s.outgoingPresent) || s.outgoingPresent > 1) return s;
     if (s.outgoingPresent && !readAt(attacher,0x854,s.outgoing)) return s;
     s.attacherVerified = true;
@@ -392,7 +424,8 @@ RoutingObservation&routingObservation(){static RoutingObservation value;return v
 uint64_t currentThreadID(){uint64_t value=0;return pthread_threadid_np(nullptr,&value)==0?value:0;}
 RoutingHandles observeRoutingFactoryRead(const void*self){
     RoutingHandles handles=originalRoutingFactoryRead.load(std::memory_order_acquire)(self);
-    if(hasTable(reinterpret_cast<uintptr_t>(self),routingFactoryTable)&&hasTable(reinterpret_cast<uintptr_t>(handles.router.get()),routingPlayerTable)){
+    const auto &prof=*image.profile;
+    if(hasTable(reinterpret_cast<uintptr_t>(self),prof.routingFactoryTable)&&hasTable(reinterpret_cast<uintptr_t>(handles.router.get()),prof.routingPlayerTable)){
         auto&o=routingObservation();std::unique_lock<std::mutex>lock(o.lock,std::try_to_lock);if(lock.owns_lock()){
             if(o.owner.owner_before(handles.router)||handles.router.owner_before(o.owner)||o.owner.lock().get()!=handles.router.get()){o.owner=handles.router;o.updateThread=0;o.multipleThreads=false;}
             routingFactoryReads.fetch_add(1,std::memory_order_relaxed);}}
@@ -400,18 +433,19 @@ RoutingHandles observeRoutingFactoryRead(const void*self){
 }
 struct OutgoingRoute{std::shared_ptr<void>owner;uintptr_t outer=0,update=0;std::string uri,uid;};
 bool readOutgoingRoute(OutgoingRoute&route,NSMutableDictionary*report){
+    const auto &prof=*image.profile;
     uint64_t observedThread=0;{auto&o=routingObservation();std::unique_lock<std::mutex>lock(o.lock,std::try_to_lock);if(!lock.owns_lock())return false;
         route.owner=o.owner.lock();report[@"multipleMetadataUpdateThreads"]=@(o.multipleThreads);if(!o.multipleThreads)observedThread=o.updateThread;}
     report[@"liveRoutingOwner"]=@(route.owner!=nullptr);report[@"updateThreadObserved"]=@(observedThread!=0);
     const bool sameThread=observedThread&&observedThread==currentThreadID();report[@"onMetadataUpdateThread"]=@(sameThread);if(!route.owner||!sameThread)return false;
     const auto router=reinterpret_cast<uintptr_t>(route.owner.get());uint8_t active=0;
-    if(!hasTable(router,routingPlayerTable)||!readAt(router,0x160,route.outer)||!hasTable(route.outer,outerTable)||
-       !readAt(image.address(outerTable),0x58,route.update)||route.update!=image.address(currentTrackInfoUpdate)||
-       !verifiedCode(currentTrackInfoUpdate,currentTrackInfoUpdateCode)||!readAt(route.outer,0x790,active)||active!=1)return false;
+    if(!hasTable(router,prof.routingPlayerTable)||!readAt(router,0x160,route.outer)||!hasTable(route.outer,prof.outerTable)||
+       !readAt(image.address(prof.outerTable),0x58,route.update)||route.update!=image.address(prof.currentTrackInfoUpdate)||
+       !verifiedCode(prof.currentTrackInfoUpdate,currentTrackInfoUpdateCode)||!readAt(route.outer,prof.outerActiveOffset,active)||active!=1)return false;
     report[@"activeTrackInfoSlotVerified"]=@YES;
-    return route.outer<=UINTPTR_MAX-0xEF0&&readString(route.outer+0x200,36,route.uri)&&readString(route.outer+0x218,256,route.uid);
+    return route.outer<=UINTPTR_MAX-(prof.outerOverlayOffset+0x30)&&readString(route.outer+0x200,36,route.uri)&&readString(route.outer+0x218,256,route.uid);
 }
-Snapshot outgoingSnapshot(const OutgoingRoute&route){uintptr_t engine=0,player=0;if(!readAt(route.outer,0x10,engine)||!hasTable(engine,engineTable)||!readAt(engine,0x778,player))return{};return snapshotPlayer(player);}
+Snapshot outgoingSnapshot(const OutgoingRoute&route){const auto &prof=*image.profile;uintptr_t engine=0,player=0;if(!readAt(route.outer,0x10,engine)||!hasTable(engine,prof.engineTable)||!readAt(engine,0x778,player))return{};return snapshotPlayer(player);}
 bool outgoingKey(const std::string&key){return key.compare(0,sizeof("audio.fade_out_")-1,"audio.fade_out_")==0;}
 std::vector<MetadataRow>outgoingFields(const std::vector<MetadataRow>&rows){std::vector<MetadataRow>fields;for(const auto&row:rows)if(outgoingKey(row.first))fields.push_back(row);return fields;}
 NSDictionary *outgoingFieldsDictionary(const std::vector<MetadataRow>&rows){
@@ -464,7 +498,7 @@ NSDictionary *reconcileUnchangedOutgoing(const OutgoingRoute&route,NSDictionary*
     // recipe map again independently: protected timing can outlive the map.
     std::vector<MetadataRow>live,overlay;NSDictionary *expected=receipt[@"expectedOutgoingFields"];
     const bool mapRetained=[expected isKindOfClass:NSDictionary.class]&&expected.count>0&&
-        readMetadata(route.outer+0x230,live)&&readMetadata(route.outer+0xEC0,overlay)&&outgoingFields(overlay).empty()&&
+        readMetadata(route.outer+0x230,live)&&readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)&&outgoingFields(overlay).empty()&&
         [outgoingFieldsDictionary(live)isEqualToDictionary:expected];
     return @{@"retained":@(mapRetained&&timingRetained),@"timingRetained":@(timingRetained),
         @"recipeMetadataRetained":@(mapRetained),@"effectRenderVerified":@NO,@"active":snapshotDictionary(active)};
@@ -485,19 +519,17 @@ void replaceOutgoingFields(std::vector<MetadataRow>&rows,const std::vector<Metad
     rows.insert(rows.end(),replacement.begin(),replacement.end());std::sort(rows.begin(),rows.end());
 }
 // The routing callback borrows a Source. The active slot also starts with
-// a Source, but only the active TrackInfo has a suffix beyond its first 0x470
-// bytes. The native update copies the Source into its active TrackInfo.
+// a Source, but only the active TrackInfo has a suffix beyond its first Source
+// bytes (0x470 on 9.1.90, 0x4F8 on 9.2.4). The native update copies the Source into its active TrackInfo.
 template<class Forward>bool dispatchTrackSource(const void*source,const std::vector<MetadataRow>&rows,uint64_t revision,Forward forward){
-    constexpr uintptr_t copySource=0x106D92BBC,destroySource=0x1046954FC;
-    constexpr uint32_t copyWords[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0103F4,0x94B60E40};
-    constexpr uint32_t destroyWords[]={0xA9BE4FF4,0xA9017BFD,0x910043FD,0xAA0003F3,0x91030000};
-    if(!verifiedCode(copySource,copyWords)||!verifiedCode(destroySource,destroyWords)||!verifiedCode(metadataCreate,createCode)||!verifiedCode(metadataMove,moveCode)||!verifiedCode(metadataDestroy,destroyCode))return false;
+    const auto &prof=*image.profile;
+    if(!verifiedCode(prof.copySource,prof.copySourceCode)||!verifiedCode(prof.destroySource,prof.destroySourceCode)||!verifiedCode(prof.metadataCreate,createCode)||!verifiedCode(prof.metadataMove,moveCode)||!verifiedCode(prof.metadataDestroy,destroyCode))return false;
     using Copy=void(*)(void*,const void*);using Create=void(*)(void*,const MetadataRow*const*,const MetadataRow*const*);using Move=void(*)(void*,void*);using Destroy=void(*)(void*);
     struct NativeObject{void*bytes;Destroy destroy;bool live=false;~NativeObject()noexcept{if(live)destroy(bytes);}};
-    alignas(16)uint8_t track[0x470]{};MetadataHeader map;NativeObject clone{track,reinterpret_cast<Destroy>(image.address(destroySource))};
-    NativeObject replacement{&map,reinterpret_cast<Destroy>(image.address(metadataDestroy))};reinterpret_cast<Copy>(image.address(copySource))(track,source);clone.live=true;
-    const MetadataRow*begin=rows.data(),*end=begin+rows.size();reinterpret_cast<Create>(image.address(metadataCreate))(&map,&begin,&end);replacement.live=true;
-    reinterpret_cast<Move>(image.address(metadataMove))(track+0x30,&map);std::vector<MetadataRow>copied;
+    alignas(16)uint8_t track[0x4F8]{};MetadataHeader map;NativeObject clone{track,reinterpret_cast<Destroy>(image.address(prof.destroySource))};
+    NativeObject replacement{&map,reinterpret_cast<Destroy>(image.address(prof.metadataDestroy))};reinterpret_cast<Copy>(image.address(prof.copySource))(track,source);clone.live=true;
+    const MetadataRow*begin=rows.data(),*end=begin+rows.size();reinterpret_cast<Create>(image.address(prof.metadataCreate))(&map,&begin,&end);replacement.live=true;
+    reinterpret_cast<Move>(image.address(prof.metadataMove))(track+0x30,&map);std::vector<MetadataRow>copied;
     if(!readMetadata(reinterpret_cast<uintptr_t>(track)+0x30,copied)||copied!=rows||revision!=SGAutoDJControlEpochRead())return false;
     forward(track);return true;
 }
@@ -506,30 +538,32 @@ bool dispatchActiveTrackInfo(const OutgoingRoute&route,const std::vector<Metadat
 }
 bool forwardOwnedOutgoingTrackInfo(void*self,const void*trackInfo,RoutingMetadataApply original);
 bool forwardOwnedAudioTiming(void*self,const void*metadata,AudioMetadataApply original){
-    if(!outgoingOwned.load(std::memory_order_acquire)||!self||!metadata||!original||!hasTable(reinterpret_cast<uintptr_t>(self),playerTable))return false;
+    const auto &prof=*image.profile;
+    if(!outgoingOwned.load(std::memory_order_acquire)||!self||!metadata||!original||!hasTable(reinterpret_cast<uintptr_t>(self),prof.playerTable))return false;
     std::unique_lock<std::mutex>leaseLock(outgoingLeaseLock,std::try_to_lock);if(!leaseLock.owns_lock()||outgoingLease().rollbackRequested)return false;
     const auto timing=std::atomic_load_explicit(&outgoingTimingLease,std::memory_order_acquire);
     if(!timing||!outgoingOwned.load(std::memory_order_acquire))return false;const auto&lease=*timing;
     const uint64_t revision=SGAutoDJControlEpochRead();const auto owner=lease.owner.lock();if(!owner||revision!=lease.revision)return false;
     {auto&o=routingObservation();std::unique_lock<std::mutex>ownerLock(o.lock,std::try_to_lock);if(!ownerLock.owns_lock()||o.owner.lock()!=owner)return false;}
     uintptr_t engine=0,player=0,context=0;uint8_t dispatch=0;std::string uri,uid;
-    if(!hasTable(lease.outer,outerTable)||!readAt(lease.outer,0x10,engine)||!hasTable(engine,engineTable)||!readAt(engine,0x778,player)||
-       player!=reinterpret_cast<uintptr_t>(self)||!hasTable(player,playerTable)||!readAt(player,0x2A2,dispatch)||!(dispatch&1)||
+    if(!hasTable(lease.outer,prof.outerTable)||!readAt(lease.outer,0x10,engine)||!hasTable(engine,prof.engineTable)||!readAt(engine,0x778,player)||
+       player!=reinterpret_cast<uintptr_t>(self)||!hasTable(player,prof.playerTable)||!readAt(player,0x2A2,dispatch)||!(dispatch&1)||
        !readAt(player,0xE28,context)||!context||!readString(lease.outer+0x200,36,uri)||!readString(lease.outer+0x218,256,uid)||uri!=lease.uri||uid!=lease.uid)return false;
     Snapshot incoming;snapshotFadeMetadata(reinterpret_cast<uintptr_t>(metadata),incoming);const auto&baseline=lease.baselineTiming;const auto&selected=lease.projectedTiming;
     if(!incoming.fadeMetadataKnown||!baseline.fadeMetadataKnown||!selected.fadeMetadataKnown||!incoming.outStartPresent||!incoming.outDurationPresent||
        !baseline.outStartPresent||!baseline.outDurationPresent||!selected.outStartPresent||!selected.outDurationPresent||
        incoming.outStart!=baseline.outStart||incoming.outDuration!=baseline.outDuration||(incoming.outStart==selected.outStart&&incoming.outDuration==selected.outDuration))return false;
-    if(!verifiedCode(copyAudio,copyAudioCode)||!verifiedCode(destroyAudio,destroyAudioCode))return false;
+    if(!verifiedCode(prof.copyAudio,copyAudioCode)||!verifiedCode(prof.destroyAudio,destroyAudioCode))return false;
     using Copy=void(*)(void*,const void*);using Destroy=void(*)(void*);alignas(16)uint8_t projected[0x738]{};
-    struct Cleanup{void*value;Destroy destroy;bool live=false;~Cleanup()noexcept{if(live)destroy(value);}}cleanup{projected,reinterpret_cast<Destroy>(image.address(destroyAudio))};
-    reinterpret_cast<Copy>(image.address(copyAudio))(projected,metadata);cleanup.live=true;
+    struct Cleanup{void*value;Destroy destroy;bool live=false;~Cleanup()noexcept{if(live)destroy(value);}}cleanup{projected,reinterpret_cast<Destroy>(image.address(prof.destroyAudio))};
+    reinterpret_cast<Copy>(image.address(prof.copyAudio))(projected,metadata);cleanup.live=true;
     std::memcpy(projected+0x1C,&selected.outStart,sizeof(selected.outStart));std::memcpy(projected+0x2C,&selected.outDuration,sizeof(selected.outDuration));
     if(SGAutoDJControlEpochRead()!=revision||!outgoingOwned.load(std::memory_order_acquire)||std::atomic_load_explicit(&outgoingTimingLease,std::memory_order_acquire)!=timing)return false;
     original(self,projected);outgoingAudioTimingProjected.fetch_add(1,std::memory_order_relaxed);return true;
 }
 void observeRoutingMetadataApply(void*self,const void*trackInfo){
-    if(hasTable(reinterpret_cast<uintptr_t>(self),routingPlayerTable)){auto&o=routingObservation();std::unique_lock<std::mutex>lock(o.lock,std::try_to_lock);if(lock.owns_lock()){
+    const auto &prof=*image.profile;
+    if(hasTable(reinterpret_cast<uintptr_t>(self),prof.routingPlayerTable)){auto&o=routingObservation();std::unique_lock<std::mutex>lock(o.lock,std::try_to_lock);if(lock.owns_lock()){
         const auto owner=o.owner.lock();if(owner.get()==self){const uint64_t thread=currentThreadID();if(thread){if(o.updateThread&&o.updateThread!=thread)o.multipleThreads=true;o.updateThread=thread;}routingMetadataCalls.fetch_add(1,std::memory_order_relaxed);}}}
     const auto original=originalRoutingMetadataApply.load(std::memory_order_acquire);if(!forwardOwnedOutgoingTrackInfo(self,trackInfo,original))original(self,trackInfo);
 }
@@ -541,7 +575,7 @@ bool forwardOwnedOutgoingTrackInfo(void*self,const void*trackInfo,RoutingMetadat
     try{@autoreleasepool{OutgoingRoute route;auto*witness=[NSMutableDictionary dictionary];std::string uri,uid;std::vector<MetadataRow>incoming,overlay;
         if(!readOutgoingRoute(route,witness)||route.outer!=lease.outer||route.uri!=lease.uri||route.uid!=lease.uid||address>UINTPTR_MAX-0x30||
            !readString(address,36,uri)||!readString(address+0x18,256,uid)||uri!=lease.uri||uid!=lease.uid||!readMetadata(address+0x30,incoming)||
-           outgoingFields(incoming)!=lease.baseline||!readMetadata(route.outer+0xEC0,overlay)||!outgoingFields(overlay).empty())return false;
+           outgoingFields(incoming)!=lease.baseline||!readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)||!outgoingFields(overlay).empty())return false;
         replaceOutgoingFields(incoming,lease.written);const bool forwarded=dispatchTrackSource(trackInfo,incoming,lease.revision,[&](const void*projected){invoked=true;original(self,projected);});
         if(forwarded)outgoingRefreshesProjected.fetch_add(1,std::memory_order_relaxed);return forwarded;}}
     catch(...){if(invoked)throw;return false;}
@@ -556,9 +590,10 @@ void applyActiveAudioMetadata(void*self,const void*metadata){
 
 static_assert(std::is_same<decltype(&applyActiveAudioMetadata),AudioMetadataApply>::value,"active player AudioMetadata ABI");
 bool installActiveAudioMetadata(){
-    const uintptr_t slot=image.address(playerTable)+audioMetadataApplySlot,target=image.address(audioMetadataApply);
+    const auto &prof=*image.profile;
+    const uintptr_t slot=image.address(prof.playerTable)+audioMetadataApplySlot,target=image.address(prof.audioMetadataApply);
     const uintptr_t hook=reinterpret_cast<uintptr_t>(&applyActiveAudioMetadata);uintptr_t actual=0;
-    if(!image.contains(slot,sizeof(uintptr_t),false)||!verifiedCode(audioMetadataApply,audioMetadataApplyCode)||!readAt(slot,0,actual))return false;
+    if(!image.contains(slot,sizeof(uintptr_t),false)||!verifiedCode(prof.audioMetadataApply,audioMetadataApplyCode)||!readAt(slot,0,actual))return false;
     if(actual==hook||(recognizedAudioMetadataBridge&&actual==recognizedAudioMetadataBridge))
         return originalAudioMetadataApply.load(std::memory_order_acquire)==reinterpret_cast<AudioMetadataApply>(target);
     if(actual!=target)return false;
@@ -568,9 +603,10 @@ bool installActiveAudioMetadata(){
 bool installRouting(){
     std::lock_guard<std::mutex> lock(routingInstallLock);
     if(!image.verified){const Image candidate=nativeImage();if(!candidate.verified)return false;image=candidate;}
-    const bool factory=installOptionalObserver(routingFactoryTable,routingFactorySlot,routingFactoryGetter,routingFactoryCode,&observeRoutingFactoryReadAdapter,originalRoutingFactoryRead);
+    const auto &prof=*image.profile;
+    const bool factory=installOptionalObserver(prof.routingFactoryTable,routingFactorySlot,prof.routingFactoryGetter,prof.routingFactoryCode,&observeRoutingFactoryReadAdapter,originalRoutingFactoryRead);
     routingFactoryInstalled.store(factory,std::memory_order_release);
-    const bool metadata=installOptionalObserver(routingPlayerTable,routingMetadataSlot,routingMetadataUpdate,routingMetadataCode,&observeRoutingMetadataApplyAdapter,originalRoutingMetadataApply);
+    const bool metadata=installOptionalObserver(prof.routingPlayerTable,routingMetadataSlot,prof.routingMetadataUpdate,routingMetadataCode,&observeRoutingMetadataApplyAdapter,originalRoutingMetadataApply);
     routingMetadataInstalled.store(metadata,std::memory_order_release);
     const bool activeMetadata=installActiveAudioMetadata();
     audioMetadataApplyInstalled.store(activeMetadata,std::memory_order_release);
@@ -587,10 +623,11 @@ uintptr_t SGAutoDJOutgoingTransitionAudioMetadataApplyHook(void){
 }
 BOOL SGAutoDJOutgoingTransitionRegisterAudioMetadataBridge(uintptr_t observer,uintptr_t forwardsTo){
     std::lock_guard<std::mutex>lock(routingInstallLock);
+    const auto &prof=*image.profile;
     const uintptr_t hook=reinterpret_cast<uintptr_t>(&applyActiveAudioMetadata);
-    if(!image.verified||!observer||observer==hook||observer==image.address(audioMetadataApply)||forwardsTo!=hook||
+    if(!image.verified||!observer||observer==hook||observer==image.address(prof.audioMetadataApply)||forwardsTo!=hook||
        (recognizedAudioMetadataBridge&&recognizedAudioMetadataBridge!=observer)||!installActiveAudioMetadata())return NO;
-    const uintptr_t slot=image.address(playerTable)+audioMetadataApplySlot;uintptr_t actual=0;
+    const uintptr_t slot=image.address(prof.playerTable)+audioMetadataApplySlot;uintptr_t actual=0;
     if(!readAt(slot,0,actual))return NO;
     if(actual==observer)return recognizedAudioMetadataBridge==observer?YES:NO;
     if(actual!=hook||!replaceSlot(slot,hook,observer))return NO;
@@ -604,9 +641,10 @@ BOOL SGAutoDJInstallSourcePCMObserver(SGAutoDJSourcePCMObserver observer, BOOL (
     if(!image.verified){const Image candidate=nativeImage();if(!candidate.verified)return NO;image=candidate;}
     const auto installed=sourcePCMObserver.load(std::memory_order_acquire);
     if (installed) return installed==observer && sourcePCMIsActive.load(std::memory_order_relaxed)==active;
-    const bool whole=installOptionalObserver(sourceWholeTable,0,sourceWholeEntry,sourceWholeCode,
+    const auto &prof=*image.profile;
+    const bool whole=installOptionalObserver(prof.sourceWholeTable,0,prof.sourceWholeEntry,sourceWholeCode,
         &observeSourceWholeRead,originalSourceWholeRead);
-    const bool sized=installOptionalObserver(sourceSizedTable,0,sourceSizedEntry,sourceSizedCode,
+    const bool sized=installOptionalObserver(prof.sourceSizedTable,0,prof.sourceSizedEntry,sourceSizedCode,
         &observeSourceSizedRead,originalSourceSizedRead);
     if(!whole||!sized)return NO;
     sourcePCMIsActive.store(active,std::memory_order_relaxed);
@@ -615,7 +653,7 @@ BOOL SGAutoDJInstallSourcePCMObserver(SGAutoDJSourcePCMObserver observer, BOOL (
 }
 #if SG_DRIVER
 BOOL SGAutoDJOutgoingTransitionCompiledCutoff(uintptr_t attacher, uint32_t *pointCount, uint64_t *signature) {
-    if (!image.verified || !pointCount || !signature || !hasTable(attacher, attacherTable)) return NO;
+    if (!image.verified || !pointCount || !signature || !hasTable(attacher, image.profile->attacherTable)) return NO;
     Snapshot snapshot;
     snapshotCompiledCutoff(attacher, snapshot);
     if (!snapshot.compiledCutoffKnown ||
@@ -645,12 +683,12 @@ BOOL SGAutoDJOutgoingTransitionAuditionDetermine(
             lease.revision != revision || lease.outer != outer) return NO;
         OutgoingRoute route;
         uintptr_t currentEngine = 0;
-        constexpr uintptr_t parseMetadata = 0x10354FB34;
+        const auto &prof = *image.profile;
         constexpr uint32_t parseCode[] = {0xD10143FF, 0xA90257F6};
         if (!readOutgoingRoute(route, [NSMutableDictionary dictionary]) || route.outer != outer ||
             route.owner != lease.owner.lock() || route.uri != lease.uri || route.uid != lease.uid ||
             !readAt(outer, 0x10, currentEngine) || currentEngine != engine ||
-            !verifiedCode(parseMetadata, parseCode) || !verifiedCode(destroyAudio, destroyAudioCode)) {
+            !verifiedCode(prof.parseMetadata, parseCode) || !verifiedCode(prof.destroyAudio, destroyAudioCode)) {
             determineAuditionResult.store("engine-or-metadata-thread-unverified");
             return NO;
         }
@@ -659,7 +697,7 @@ BOOL SGAutoDJOutgoingTransitionAuditionDetermine(
         std::vector<MetadataRow> source, overlay;
         if (!original.fadeMetadataKnown || original.outStartPresent || original.outDurationPresent ||
             !readMetadata(outer + 0x1C0, source) || !outgoingFields(source).empty() ||
-            !readMetadata(outer + 0xEC0, overlay) || !outgoingFields(overlay).empty()) {
+            !readMetadata(outer + prof.outerOverlayOffset, overlay) || !outgoingFields(overlay).empty()) {
             determineAuditionResult.store("native-outgoing-fields-present-or-unverified");
             return NO;
         }
@@ -676,11 +714,11 @@ BOOL SGAutoDJOutgoingTransitionAuditionDetermine(
                 if (live) destroy(bytes);
                 if (used) determineAuditionsFreed.fetch_add(1, std::memory_order_relaxed);
             }
-        } parsed{{}, reinterpret_cast<Destroy>(image.address(destroyAudio))};
+        } parsed{{}, reinterpret_cast<Destroy>(image.address(prof.destroyAudio))};
         // The verified parser copies both input spans before merging them.
         const MetadataHeader sourceSpan{reinterpret_cast<uintptr_t>(source.data()), source.size(), source.size()};
         const MetadataHeader overlaySpan{reinterpret_cast<uintptr_t>(overlay.data()), overlay.size(), overlay.size()};
-        auto *result = reinterpret_cast<Parser>(image.address(parseMetadata))(parsed.bytes, &sourceSpan, &overlaySpan);
+        auto *result = reinterpret_cast<Parser>(image.address(prof.parseMetadata))(parsed.bytes, &sourceSpan, &overlaySpan);
         parsed.live = true;
         Snapshot selected;
         const auto address = reinterpret_cast<uintptr_t>(parsed.bytes);
@@ -735,7 +773,7 @@ NSDictionary *SGAutoDJOutgoingTransitionInspectBaseEcho(uint64_t revision,const 
     if(revision!=SGAutoDJControlEpochRead())
         return @{@"available":@NO,@"reason":@"base-echo-inspect-control-changed"};
     std::vector<MetadataRow>live,overlay;
-    if(!readMetadata(route.outer+0x230,live)||live.empty()||!readMetadata(route.outer+0xEC0,overlay)||!outgoingFields(overlay).empty())
+    if(!readMetadata(route.outer+0x230,live)||live.empty()||!readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)||!outgoingFields(overlay).empty())
         return @{@"available":@NO,@"reason":@"base-echo-inspect-effect-map-incomplete"};
     const auto fields=outgoingFields(live);
     const auto valueFor=[&](const char *key)->const std::string*{
@@ -783,7 +821,7 @@ NSDictionary *SGAutoDJOutgoingTransitionInspectMixBusBase(uint64_t revision,cons
     if(revision!=SGAutoDJControlEpochRead())
         return @{@"available":@NO,@"reason":@"mixbus-base-inspect-control-changed"};
     std::vector<MetadataRow>live,overlay;
-    if(!readMetadata(route.outer+0x230,live)||live.empty()||!readMetadata(route.outer+0xEC0,overlay)||!outgoingFields(overlay).empty())
+    if(!readMetadata(route.outer+0x230,live)||live.empty()||!readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)||!outgoingFields(overlay).empty())
         return @{@"available":@NO,@"reason":@"mixbus-base-inspect-effect-map-incomplete"};
     const auto fields=outgoingFields(live);
     const bool filter=std::any_of(fields.begin(),fields.end(),[](const MetadataRow&r){return
@@ -809,14 +847,24 @@ NSDictionary *SGAutoDJOutgoingTransitionInspectMixBusBase(uint64_t revision,cons
 static NSDictionary *applyOutgoingTransition(uint64_t revision,const char*uri,const char*uid,
     uintptr_t projectedSource,int32_t cue,int32_t duration,NSDictionary *baselineTiming,
     NSDictionary *baselineMetadata,NSDictionary *selectedMetadata,bool earlyFilterAudition,
-    bool reverbOverNativeBaseAudition=false){
+    bool reverbOverNativeBaseAudition=false,NSDictionary *priorFields=nil){
     std::unique_lock<std::mutex>lock(outgoingLeaseLock,std::try_to_lock);
-    if(!lock.owns_lock()||outgoingOwned.load()||!revision||revision!=SGAutoDJControlEpochRead()||!uri||!uid||!projectedSource||projectedSource>UINTPTR_MAX-0x30||cue<10000||duration<250||duration>32000)return @{@"reason":@"outgoing-apply-guard-rejected"};
+    if(!lock.owns_lock()||(outgoingOwned.load()&&!priorFields)||!revision||revision!=SGAutoDJControlEpochRead()||!uri||!uid||!projectedSource||projectedSource>UINTPTR_MAX-0x30||cue<10000||duration<250||duration>32000)return @{@"reason":@"outgoing-apply-guard-rejected"};
     auto*result=[NSMutableDictionary dictionary];OutgoingRoute route;if(!readOutgoingRoute(route,result)||route.uri!=uri||route.uid!=uid)return @{@"reason":@"outgoing-owner-or-occurrence-unverified",@"route":result};
     [result removeAllObjects];
     const Snapshot before=outgoingSnapshot(route);if(!before.fadeMetadataKnown)return @{@"reason":@"outgoing-attacher-unverified",@"activeTrack":snapshotDictionary(before)};
-    std::vector<MetadataRow>track,projected,overlay;if(!readMetadata(route.outer+0x230,track)||!readMetadata(projectedSource+0x30,projected)||!readMetadata(route.outer+0xEC0,overlay)||!outgoingFields(overlay).empty())return @{@"reason":@"outgoing-track-info-map-unverified"};
+    std::vector<MetadataRow>track,projected,overlay;if(!readMetadata(route.outer+0x230,track)||!readMetadata(projectedSource+0x30,projected)||!readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)||!outgoingFields(overlay).empty())return @{@"reason":@"outgoing-track-info-map-unverified"};
     auto baseline=outgoingFields(track),written=outgoingFields(projected);if(written.empty())return @{@"reason":@"outgoing-projection-missing"};
+    // Compare against the entire previous fade before replacing anything. Carry
+    // the initial baseline through any number of picker changes for cleanup.
+    const bool replacing=priorFields && outgoingOwned.load();
+    const auto &prior=outgoingLease();
+    if (priorFields && (![priorFields count] || ![outgoingFieldsDictionary(baseline) isEqual:priorFields] ||
+        (replacing && (prior.rollbackRequested || prior.revision!=revision || prior.uri!=uri ||
+            prior.uid!=uid || prior.outer!=route.outer || prior.owner.lock()!=route.owner ||
+            prior.written!=baseline))))
+        return @{@"reason":@"outgoing-prior-style-changed"};
+
 #if SG_DRIVER
     if (earlyFilterAudition) {
         const auto filter = applyEarlyFilterAudition(written);
@@ -864,8 +912,10 @@ static NSDictionary *applyOutgoingTransition(uint64_t revision,const char*uri,co
 #endif
     if(baseline==written){const bool matches=before.outStartPresent&&before.outStart==cue&&before.outDurationPresent&&before.outDuration==duration;[result addEntriesFromDictionary:@{@"reason":@"outgoing-already-matches-native-plan",@"trackInfoMatches":@YES,@"attacherMatches":@(matches),@"changed":@NO,@"expectedOutgoingFields":expectedOutgoingFields,@"before":snapshotDictionary(before),@"after":snapshotDictionary(before)}];return result;}
     replaceOutgoingFields(track,written);if(revision!=SGAutoDJControlEpochRead())return @{@"reason":@"outgoing-control-changed"};
+    if (replacing) baseline=prior.baseline;
+    const Snapshot originalTiming=replacing?prior.baselineTiming:before;
     outgoingLease()=OutgoingLease{route.owner,route.outer,revision,route.uri,route.uid,
-        std::move(baseline),std::move(written),false,before,before};
+        std::move(baseline),std::move(written),false,originalTiming,before};
 #if SG_DRIVER
     outgoingLease().auditionDetermine = earlyFilterAudition||reverbOverNativeBaseAudition;
 #endif
@@ -882,6 +932,11 @@ static NSDictionary *applyOutgoingTransition(uint64_t revision,const char*uri,co
     result[@"determineSourceAfter"] = determineSourceReadback(route, expectedOutgoingFields);
 #endif
     return result;
+}
+NSDictionary *SGAutoDJOutgoingTransitionReplaceStyle(uint64_t revision,const char*uri,const char*uid,uintptr_t source,
+        int32_t cue,int32_t duration,NSDictionary *priorFields){
+    if (![priorFields isKindOfClass:NSDictionary.class] || !priorFields.count) return @{@"reason":@"missing-prior-style"};
+    return applyOutgoingTransition(revision,uri,uid,source,cue,duration,nil,nil,nil,false,false,priorFields);
 }
 NSDictionary *SGAutoDJOutgoingTransitionApply(uint64_t revision,const char*uri,const char*uid,uintptr_t projectedSource,int32_t cue,int32_t duration){
     return applyOutgoingTransition(revision,uri,uid,projectedSource,cue,duration,nil,nil,nil,false);
@@ -914,7 +969,7 @@ NSDictionary *SGAutoDJOutgoingTransitionReconcile(uint64_t revision,const char*u
     if(![receipt[@"changed"]boolValue])return reconcileUnchangedOutgoing(route,receipt,active,matches(active,selected));
     const auto&lease=outgoingLease();std::vector<MetadataRow>live,overlay;
     if(!outgoingOwned.load()||lease.rollbackRequested||lease.revision!=revision||lease.uri!=uri||lease.uid!=uid||lease.owner.lock()!=route.owner||lease.outer!=route.outer||
-       !readMetadata(route.outer+0x230,live)||!readMetadata(route.outer+0xEC0,overlay)||!outgoingFields(overlay).empty())return @{@"reason":@"outgoing-retention-map-or-lease-unverified"};
+       !readMetadata(route.outer+0x230,live)||!readMetadata(route.outer+image.profile->outerOverlayOffset,overlay)||!outgoingFields(overlay).empty())return @{@"reason":@"outgoing-retention-map-or-lease-unverified"};
     const auto fields=outgoingFields(live);const bool selectedMap=fields==lease.written,selectedTiming=matches(active,selected);
     const bool baselineReplay = fields == lease.baseline ||
         (!selectedMap && sg_outgoing_retention::matchesBaselineReplay(fields,lease.baseline,lease.written));

@@ -3,9 +3,63 @@
 #define SG_AUTO_DJ_STREAMING_PLAN_H
 #import <Foundation/Foundation.h>
 #include <stdint.h>
+#include <math.h>
 #define SGAutoDJPreferredStyleKey @"spotifyglass.autodj.preferredStyle"
 
+// Both fades must describe the same real duration. After 9.2.4 refreshes
+// a beatmatched context or queue, fade_overlap can use A's source clock.
+// The bound incoming fade itself must always be on B's source clock.
+static inline BOOL SGAutoDJFadeClocksMatch(double spanA, double rateA, double rateB,
+    double fadeB, double overlap, BOOL allowSourceClock) {
+    if (!isfinite(spanA) || spanA<1000. || spanA>45000. ||
+        !isfinite(rateA) || rateA<.8 || rateA>1.2 || !isfinite(rateB) || rateB<.8 || rateB>1.2 ||
+        !isfinite(fadeB) || !isfinite(overlap)) return NO;
+    double wallMs=spanA/rateA;
+    return fabs(fadeB-wallMs*rateB)<=1. &&
+        (fabs(overlap-wallMs)<=1. || (allowSourceClock && overlap==spanA));
+}
+
+// Read-only summary for comparing Spotify-generated recommendations. No recipe.
+// The response must identify both exact tracks. Call on the analysis queue.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJClubSourceProfile(NSData *response, NSString *outURI,
+    NSString *inURI, double sourceDuration);
+
+// Read only the source BPM of the final, stationary successor. A temporary
+// speed change must be independently consistent with the two beat grids.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJClubSuccessorProfile(NSData *response, NSString *outURI,
+    NSString *inURI, double incomingDuration);
+
 // Encode exactly one es_automix.proto TrackPair. Speeds must be finite, in [.5, 2].
+// Exact Spotify cue and preset. Prefer longer phrases in the order Spotify supplied.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJSpotifyMenuPlan(NSData *response, NSString *outURI,
+    NSString *inURI, double outgoingSeconds, double incomingSeconds, double position, BOOL preferLong);
+
+// Verified current pair only. Keep the typed source clock separate from the UI bound.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJPerformancePlan(NSData *response, NSString *outURI, NSString *inURI,
+    double outgoingSeconds, double incomingSeconds, double presentationLimit, double position, BOOL preferLong);
+
+// Optional original entry from a verified adjacent recommendation. A
+// missing value leaves the ordinary phrase search unchanged. Zero is valid.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJPerformancePlanForPreparedEntry(NSData *response, NSString *outURI,
+    NSString *inURI, double outgoingSeconds, double incomingSeconds, double presentationLimit, double position,
+    BOOL preferLong, NSNumber *preparedEntryMs);
+
+// A positive, confirmed offset describes A's audible timeline after
+// a previous recommendation. It never changes the source limits or B.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJPerformancePlanForSourceClock(NSData *response, NSString *outURI,
+    NSString *inURI, double outgoingSeconds, double incomingSeconds, double presentationLimit, double position,
+    BOOL preferLong, NSNumber *preparedEntryMs, double earlierSeconds);
+
+// Stage a confirmed vocal release while a manually queued pair is being
+// prepared. The choice of live effect remains independent of this curve.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJPerformancePlanForPlayback(NSData *response, NSString *outURI, NSString *inURI,
+    double outgoingSeconds, double incomingSeconds, double presentationLimit, double position, BOOL preferLong,
+    NSNumber *preparedEntryMs, double earlierSeconds, BOOL prepareRelease);
+
+// Only after the normal menu fails for an explicit queue insertion.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJQueuedMenuPlan(NSData *response, NSString *outURI,
+    NSString *inURI, double outgoingSeconds, double incomingSeconds, double position);
+
 FOUNDATION_EXPORT NSData *SGAutoDJComputedTransitionsRequest(NSString *outURI, NSString *inURI,
     double itemSpeedA, double itemSpeedB, NSString **error);
 
@@ -105,6 +159,11 @@ FOUNDATION_EXPORT NSDictionary *SGAutoDJStreamingCurrentDJPlan(NSData *response,
 
 // Manual queue entries prefer a short native handoff when both songs keep a safe phrase boundary.
 FOUNDATION_EXPORT NSDictionary *SGAutoDJStreamingCurrentDJPlanForQueue(NSData *response, NSString *outURI, NSString *inURI,
+    double outgoingDuration, double incomingDuration, double presentationDuration, double outgoingPosition,
+    double blendSeconds, uint64_t seed, BOOL autoplay, BOOL manualNext, NSDictionary **audit, NSString **error);
+
+// Reserve 16 seconds for the two writes, 2 for cutoff and 2 for planning.
+FOUNDATION_EXPORT NSDictionary *SGAutoDJStreamingStagedDJPlanForQueue(NSData *response, NSString *outURI, NSString *inURI,
     double outgoingDuration, double incomingDuration, double presentationDuration, double outgoingPosition,
     double blendSeconds, uint64_t seed, BOOL autoplay, BOOL manualNext, NSDictionary **audit, NSString **error);
 

@@ -2,6 +2,29 @@
 
 #include <math.h>
 
+// Karaoke processes the mixed signal downstream. An accepted native pair
+// stays presentable, but mic mode cannot start an observation-only preview.
+static inline int SGAutoDJCanPresentPair(int lossless, int singing, int accepted) {
+    return !lossless && (!singing || accepted);
+}
+
+// A missing queue projection during refresh is not a replacement track.
+static inline int SGAutoDJHoldMissingNext(int accepted, int outgoing, int editing,
+                                         int missing, double age, double position, double cue) {
+    return accepted && outgoing && !editing && missing && age >= 0 && age <= 2.0 &&
+        isfinite(position) && position >= 0 && position < cue;
+}
+
+// Freeze only an existing Ready display while a tail edit is acknowledged.
+// No readiness is minted here. A changed or unknown next occurrence, a
+// reached cue, or an expired two-second queue read invalidates the hold.
+static inline int SGAutoDJHoldReadyDuringEdit(int existingReady, int exactA,
+    int exactB, double untilDeadline, double position, double cue) {
+    return existingReady && exactA && exactB && isfinite(untilDeadline) &&
+        untilDeadline > 0. && untilDeadline <= 2. && isfinite(position) &&
+        isfinite(cue) && position >= 0. && position < cue;
+}
+
 // The planner admits up to 45 seconds of outgoing source time. Allow two
 // more seconds of decoder/output history (maximum matched lead is 1.65 s).
 // This bound only starts observation; it cannot announce a prepared fade.
@@ -58,6 +81,55 @@ static inline int SGAutoDJNativeOutgoingCueCrossed(double cueSeconds,
         sourcePositionSeconds - previousPositionSeconds <= 2.0;
 }
 
+typedef struct {
+    double sample, movedAt;
+    int valid;
+} SGAutoDJIncomingClock;
+
+// A cue offset can be positive even while the next decoder is stalled.
+// Require two non-loading samples with real forward motion after a stall.
+static inline int SGAutoDJIncomingMoving(SGAutoDJIncomingClock *clock, double now,
+                                        double position, int playable) {
+    if (!playable || !isfinite(position) || position<0 || !isfinite(now)) {
+        clock->valid=0;
+        return 0;
+    }
+    if (!clock->valid || position<clock->sample-.05) {
+        clock->sample=position;
+        clock->movedAt=-1;
+        clock->valid=1;
+        return 0;
+    }
+    if (position-clock->sample>=.08) {
+        clock->sample=position;
+        clock->movedAt=now;
+    }
+    return clock->movedAt>=0 && now-clock->movedAt<=.45;
+}
+
+// Use sustained audio dominance first. Without a clear measurement, use
+// elapsed source time within B's fade, excluding its nonzero start offset.
+static inline int SGAutoDJRevealAtCrossover(int moving, int solo, int balance,
+    double position, double startB, double endB, double duration, double sincePromotion, double gainHandoff) {
+    if (!moving || !isfinite(position) || !isfinite(sincePromotion) || sincePromotion<.15) return 0;
+    if (solo) return 1;
+    if (!isfinite(startB) || startB<0) startB=0;
+    double span=endB-startB;
+    if (!isfinite(span) || span<=0 || span>60) span=duration;
+    if (!isfinite(span) || span<=0 || span>60) return balance>0 || sincePromotion>=1.85;
+    // A short fill in B can dominate a quiet bar in A at the beginning
+    // of an otherwise long overlap. Wait for the crossover region unless
+    // there is positive evidence that A has actually ended.
+    if (balance>0) return span<8. || position-startB>=span*.375;
+    if (balance<0) return 0;
+    // A phrase-aware envelope can put equal gain away from halfway.
+    // Only use that estimate when the witness cannot identify a leader.
+    // Stay near the middle even on an unusually late vocal answer.
+    double handoff=span>=8. && isfinite(gainHandoff) && gainHandoff>0. && gainHandoff<1. ?
+        fmax(.45,fmin(.62,gainHandoff)) : .5;
+    return position-startB>=span*handoff;
+}
+
 // Keep the outgoing clock visible only until either a real two-source overlap
 // has earned the coordinated handoff, or the live incoming playhead has
 // demonstrably advanced. Time alone is a bounded escape hatch for a stalled
@@ -106,6 +178,28 @@ static inline int SGAutoDJNativeExecutionOverlapInWindow(int exactPair,
     double outgoingPosition = outgoingStart + elapsed * duration / incomingDuration;
     return elapsed >= 0 && isfinite(outgoingPosition) &&
         outgoingPosition >= outgoingStart && outgoingPosition < outgoingStart + duration;
+}
+
+// The time for a manual, single-bus fill is independently observable even
+// when filtering prevents PCM correlation. Reject late observations, seeks
+// and a stalled start. This clock cannot confirm a two-source rendering.
+static inline int SGAutoDJFollowingIncomingCue(int readBack, int moving, int solo,
+    double atPromotion, double position, double startB, double endB, double elapsed) {
+    return readBack && moving && !solo && isfinite(atPromotion) && atPromotion>=0 &&
+        isfinite(position) && isfinite(startB) && startB>=0 && isfinite(endB) &&
+        isfinite(elapsed) && elapsed>=.12 && elapsed<=4. && endB>startB && endB-startB<=45. &&
+        fabs(atPromotion-startB)<=.85 && position>=startB+.08 && position<endB &&
+        fabs(position-atPromotion-elapsed)<.55;
+}
+
+// The cover can change before the second PCM match (particularly during an
+// effect). Keep a *visual* handoff for a read-back cue while B's clock moves.
+// Never use this for audio evidence, render scheduling or listening history.
+static inline int SGAutoDJDisplayMovingFade(int installed, int moving, int solo,
+    double position, double start, double end, double elapsed) {
+    return installed && moving && !solo && isfinite(position) && isfinite(start) &&
+        isfinite(end) && isfinite(elapsed) && start>=0 && end>start && end-start<=45. &&
+        position>=start && position<end && elapsed>=0 && elapsed<end-start+3.;
 }
 
 // The artwork handoff and audio state are independent. A ready signal belongs

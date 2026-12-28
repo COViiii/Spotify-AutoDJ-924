@@ -10,7 +10,7 @@
 //                              shows the head live
 //
 // HeadGestures.x owns the app's one CMHeadphoneMotionManager (iOS hands a manager's motion to one handler) and
-// lends its motion to other features through SGHeadMotionListen: Sing's spatial voice listens there.
+// lends its motion to other features through SGHeadMotionListen: Karaoke's stage listens there.
 //
 // Everything applies at once, without a restart.
 // Threading: main thread only, but for the listeners' handlers.
@@ -61,6 +61,8 @@ void SGHeadGesturesCue(SGHeadCue cue);
 // nod's Like, and the Like shortcut's (Shared/LiveActivity). NO when what plays is no track or the platform
 // was not reached yet. Spotify's toast shows only with Spotify in front.
 BOOL SGLikePlayingTrack(void);
+BOOL SGSetPlayingTrackLiked(NSString *uri, BOOL liked);
+id SGPlayingCollectionProvider(void);
 
 // From the switch, the sensitivity, the actions and learning: listens or stops, and reads the thresholds again.
 void SGHeadGesturesSettingsChanged(void);

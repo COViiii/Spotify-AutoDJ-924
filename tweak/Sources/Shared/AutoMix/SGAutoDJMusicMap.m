@@ -174,3 +174,12 @@ SGAutoDJMusicMapRequest SGAutoDJAnalyzeMatchedMusic(NSString *uri, NSString *pat
     else startJob(job);
     return SGMusicMapStarted;
 }
+
+NSDictionary *SGDJMatchedFile(NSString *uri) {
+    NSDictionary *entry=storedMatch(uri);
+    if (![entry[@"offset"] isKindOfClass:NSNumber.class] ||
+        [entry[@"analysisVersion"] integerValue]!=musicMapVersion) return nil;
+    NSURL *dir=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *file=[[dir URLByAppendingPathComponent:@"Lossless"] URLByAppendingPathComponent:entry[@"filename"]];
+    return @{@"file":file,@"offset":entry[@"offset"],@"identity":entry[@"identity"]};
+}

@@ -1,6 +1,13 @@
 #import "../../Core/SGAutoDJContextPolicy.h"
+#import "SGAutoDJTempoPreference.h"
+#import "SGAutoDJTaste.h"
+#import "SGAutoDJClubOrder.h"
+#import "SGAutoDJIncomingEnvelope.h"
+#import "SGAutoDJSourceWindow.h"
+#import "SGAutoDJSourceClock.h"
 #import "SGAutoDJStreamingRuntime.h"
 #import "SGAutoDJMixHistory.h"
+#import <objc/runtime.h>
 #import <TargetConditionals.h>
 #import "SGAutoDJStreamingPlan.h"
 #import "SGAutoDJMixabilityFetch.h"
@@ -69,7 +76,8 @@ static void SGRecordMixEvent(NSDictionary *s, NSString *stage, NSString *outcome
         NSString *value=SGText(plan[key]);
         if (value.length && value.length<=80) event[key]=value;
     }
-    for (NSString *key in @[@"startAms",@"startBms",@"durationMs",@"overlapPlaybackSeconds",@"presentationDurationSeconds",
+    for (NSString *key in @[@"startAms",@"startBms",@"durationMs",@"durationBars",@"presetID",
+                            @"volumeStyleID",@"eqStyleID",@"filterStyleID",@"fxStyleID",@"loopStyleID",@"overlapPlaybackSeconds",@"presentationDurationSeconds",
                             @"outgoingSourceSeconds",@"estimatedBeatDriftBeats",@"presentationShiftMilliseconds"]) {
         NSNumber *number=plan[key];
         if ([number isKindOfClass:NSNumber.class] && isfinite(number.doubleValue)) event[key]=number;
@@ -126,6 +134,16 @@ static void SGRecordMixEvent(NSDictionary *s, NSString *stage, NSString *outcome
     });
 }
 
+// A lookup performed by our analyzer cannot acknowledge a player transition.
+static char analysisMarker;
+static void (^analysisCallback(void (^callback)(NSData *)))(NSData *) {
+    void (^wrapped)(NSData *) = [^(NSData *data){ callback(data); } copy];
+    objc_setAssociatedObject(wrapped, &analysisMarker, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return wrapped;
+}
+BOOL SGAutoDJIsAnalysisCallback(id callback) {
+    return callback && objc_getAssociatedObject(callback, &analysisMarker) != nil;
+}
 static NSDictionary *nativeMenuFallback;
 static NSArray *nativeMenuIdentity(NSDictionary *pair) {
     NSMutableArray *values=[NSMutableArray array];
@@ -146,7 +164,11 @@ static BOOL SGNativeMenuAlreadySelected(NSDictionary *pair) {
     NSArray *identity=nativeMenuIdentity(pair);
     @synchronized(NSProcessInfo.class) {
         return identity && [nativeMenuSelectedOccurrence[@"identity"] isEqual:identity] &&
-            [nativeMenuSelectedOccurrence[@"revision"] isEqual:pair[@"controlRevision"]];
+            [nativeMenuSelectedOccurrence[@"revision"] isEqual:pair[@"controlRevision"]] &&
+            (!nativeMenuSelectedOccurrence[@"plan"] ||
+             ([nativeMenuSelectedOccurrence[@"sessionID"] isEqual:pair[@"sessionID"]] &&
+              [nativeMenuSelectedOccurrence[@"contextURI"] isEqual:pair[@"contextURI"]]));
+
     }
 }
 static void SGSetNativeMenuQueueGate(NSDictionary *pair, NSString *reason) {
@@ -166,6 +188,16 @@ NSDictionary *SGAutoDJTakeNativeMenuFallback(NSDictionary *pair, NSData *respons
     if (!revision || ![response isKindOfClass:NSData.class] || !response.length || response.length>4*1024*1024) return nil;
     NSArray *identity=nativeMenuIdentity(pair);
     if (!identity) return nil;
+    if ([pair[@"playerMenu"] isEqual:@YES]) {
+        if ([pair[@"controlRevision"] unsignedLongLongValue]!=revision ||
+            [pair[@"menuDeadline"] doubleValue]<=NSProcessInfo.processInfo.systemUptime || ![pair[@"sessionID"] length]) return nil;
+        NSMutableDictionary *chosen=[SGAutoDJSpotifyMenuPlan(response,pair[@"uri"],pair[@"nextURI"],
+            [pair[@"duration"] doubleValue],[pair[@"incoming"] doubleValue],[pair[@"position"] doubleValue],
+            SGAutoDJPrefersLongOverlap()) mutableCopy];
+        chosen[@"menuFallbackReason"]=@"spotify-player-menu";
+        chosen[@"styleMenu"]=[response copy];
+        return [chosen copy];
+    }
     NSDictionary *gate;
     @synchronized(NSProcessInfo.class) {
         NSDictionary *saved=nativeMenuFallback;
@@ -198,6 +230,16 @@ NSDictionary *SGAutoDJTakeNativeMenuFallback(NSDictionary *pair, NSData *respons
     return selected;
 }
 void SGAutoDJRecordNativeMenuFallback(NSDictionary *pair, NSDictionary *plan) {
+    // Commit only once the selected response has actually been delivered.
+    NSArray *identity=nativeMenuIdentity(pair);
+    if (identity && [pair[@"playerMenu"] isEqual:@YES] && [plan[@"djMixCandidate"] boolValue] &&
+        [plan[@"menuFallbackReason"] isEqual:@"spotify-player-menu"] && [pair[@"sessionID"] length]) {
+        @synchronized(NSProcessInfo.class) {
+            nativeMenuQueueGate=nil;
+            nativeMenuSelectedOccurrence=@{@"identity":identity,@"revision":pair[@"controlRevision"],
+                @"sessionID":pair[@"sessionID"],@"contextURI":pair[@"contextURI"],@"plan":[plan copy]};
+        }
+    }
     SGRecordMixEvent(pair,@"analysis",@"planned",plan[@"menuFallbackReason"],plan);
     SGRecordMixEvent(pair,@"publication",@"selected-native-menu",
         plan[@"menuFallbackReason"] ?: @"unsupported-platform-menu-fallback",plan);
@@ -471,15 +513,37 @@ static BOOL SGCatalogueIncomingAuto(NSDictionary *row,NSDictionary *s);
 static BOOL SGRecommendationPublicationAdmitted(NSDictionary *admission) {
     return [admission[@"allowed"]isEqual:@YES] &&
         ([admission[@"providerPolicy"]isEqual:@"same-provider-autoplay-prefix-v1"] ||
-         [admission[@"providerPolicy"]isEqual:@"track-seed-autoplay-next-zero-v1"]);
+         [admission[@"providerPolicy"]isEqual:@"track-seed-autoplay-next-zero-v1"] ||
+         ([admission[@"providerPolicy"] isEqual:@"manual-current-to-autoplay-next-zero-v1"] &&
+          [admission[@"manualCurrentVerified"] isEqual:@YES] &&
+          [admission[@"currentProvider"] isEqual:@"queue"] && [admission[@"nextProvider"] isEqual:@"autoplay"] &&
+          [admission[@"manualTrackStationReturn"] isEqual:@YES] && SGText(admission[@"recommendationNextOrigin"]).length));
 }
 static BOOL SGNativeRecommendationContextReady(NSDictionary *s) {
     SGAutoDJContextKind kind=SGAutoDJContextKindForURI(s[@"contextURI"]);
     if (kind==SGAutoDJContextTrack) return YES;
     NSDictionary *flags=s[@"cachedContextFlags"];
-    return SGAutoDJContextIsCatalogue(kind) && [flags[@"available"] isEqual:@YES] &&
+    if (!SGAutoDJContextIsCatalogue(kind)) return NO;
+    if (flags) return [flags[@"available"] isEqual:@YES] &&
         [flags[@"contextURIMatches"] isEqual:@YES] && [flags[@"modeAuto"] isEqual:@YES] &&
         [flags[@"modeOnTracksTrue"] isEqual:@YES] && [flags[@"autoplayTrue"] isEqual:@YES];
+    // Station rows after a single or album are not members of the original
+    // catalogue. A true lookup miss can route *planning* to the recommendation
+    // backend. A mismatching record cannot. The ordered admission still binds
+    // NEXT[0] and both occurrences. The backend independently verifies both
+    // held station rows, the live context flags and actual playback settings.
+    NSDictionary *policy=s[@"nativeContextPolicy"];
+    if (![s[@"currentPairOnly"] isEqual:@YES] || ![s[@"automaticFuturePairScheduling"] isEqual:@YES] ||
+        ![s[@"localOutput"] isEqual:@YES] ||
+        ![policy[@"sourceRecordDiagnostic"][@"lookupFound"] isEqual:@NO]) return NO;
+    NSDictionary *queue=s[@"orderedQueueWitness"];
+    NSArray *rows=[queue[@"nextTracks"] isKindOfClass:NSArray.class] ? queue[@"nextTracks"] : nil;
+    NSDictionary *next=[rows.firstObject isKindOfClass:NSDictionary.class] ? rows.firstObject : nil;
+    return [queue[@"currentURI"] isEqual:s[@"uri"]] && [queue[@"currentUID"] isEqual:s[@"uid"]] &&
+        [next[@"uri"] isEqual:s[@"nextURI"]] && [next[@"uid"] isEqual:s[@"nextUID"]] &&
+        [next[@"rawIndex"] isEqual:@0] && [queue[@"currentMetadata"][SGModeKey] isEqual:@"auto"] &&
+        ![next[@"metadata"][SGModeKey] isEqual:@"off"] &&
+        SGAutoDJOrderedCatalogueRecommendationRoute(queue,s[@"contextURI"],next)!=nil;
 }
 static NSDictionary *SGFreshOrderedNextRow(NSDictionary *s,double now) {
     NSDictionary *w=[s[@"orderedQueueWitness"]isKindOfClass:NSDictionary.class]?s[@"orderedQueueWitness"]:nil;
@@ -581,7 +645,10 @@ static NSArray *SGModeLeaseRecords(NSDictionary *s,NSArray *baseRecords,double n
     }
     NSString *derivedCurrentCanonical=currentMap?(currentConflict?@"conflict":
         (currentMap[SGTransactionKey]?@"unknown":(currentMode?@"auto":@"absent"))):nil;
-    NSDictionary *current=([w[@"currentComplete"]isEqual:@YES]&&
+    // SGFreshOrderedCurrentMap also admits the exact, structurally complete
+    // manual CURRENT with a verified adjacent occurrence. Its generic
+    // currentComplete bit is false even after the player's recipe echo.
+    NSDictionary *current=(currentMap &&
         [derivedCurrentCanonical isEqual:currentCanonical]&&
         ([currentCanonical isEqual:@"absent"]||[currentCanonical isEqual:@"auto"]))?
         @{ @"sessionID":SGText(s[@"sessionID"]), @"contextURI":SGText(s[@"contextURI"]),
@@ -641,6 +708,8 @@ NSString *SGAutoDJDiagnosticCanonicalWriteBlock(NSDictionary *s,NSString *uri,NS
 #endif
 // Scratch diagnostic only; production defaults retain the current ordering.
 static BOOL SGStagedPublication(NSDictionary *s) {
+    if ([s[@"currentPairOnly"] isEqual:@YES] &&
+        [s[@"searchFallbackStart"] isKindOfClass:NSNumber.class]) return YES;
 #if SG_DRIVER
     return [s[@"diagnosticPublishRecipeBeforeIncoming"] isEqual:@YES];
 #else
@@ -698,8 +767,21 @@ static NSDictionary *SGActivePromotionEnvelope(NSDictionary *s, double now, doub
         // Playback overlap can differ from either source span at non-unity deck rates.
         // Admit only the observed unity outgoing case with an exact paired duration.
         overlap != span || fabs(start - shown * 1000. - 3000.) > 1.) return nil;
-    return @{@"fadeOutStartMs":@(start), @"fadeOutDurationMs":@(span), @"fadeInStartMs":@(inStart),
-             @"fadeInDurationMs":@(inSpan), @"overlapMs":@(overlap)};
+    NSMutableDictionary *observed=[@{@"fadeOutStartMs":@(start), @"fadeOutDurationMs":@(span),
+        @"fadeInStartMs":@(inStart), @"fadeInDurationMs":@(inSpan), @"overlapMs":@(overlap)} mutableCopy];
+    // Missing entry metadata used to decode as zero. Only an explicit
+    // observation is a reliable clock for the next recommendation.
+    if (inStartValue) observed[@"preparedEntryMs"]=@(inStart);
+    return [observed copy];
+}
+
+// On a preloaded recommendation, B advances relative to the end of the
+// player's original A envelope. The recording can extend well beyond that
+// end. Use the same clock for both initial selection and live re-selection.
+static double SGPerformanceLimit(NSDictionary *promotion,double source,double shown) {
+    if (!promotion) return fmin(shown,source);
+    double stop=([promotion[@"fadeOutStartMs"] doubleValue]+[promotion[@"fadeOutDurationMs"] doubleValue])*.001;
+    return isfinite(stop) && stop>shown && stop<=source+.0005 ? fmin(source,stop) : fmin(source,shown);
 }
 
 static NSDictionary *SGResolvedPlaylistSourceBounds(NSDictionary *bounds,NSDictionary *s,double now) {
@@ -871,9 +953,14 @@ static NSArray *SGRecipeLeaseRecords(NSDictionary *s,NSArray *records,double now
         @"uri":SGText(s[@"uri"]),@"uid":SGText(s[@"uid"]),@"metadata":native}];
     return [out copy];
 }
+// An explicit queue item disables B/C scheduling, not A/B source timing.
+static BOOL SGNeedsPairBounds(NSDictionary *s) {
+    return [s[@"automaticFuturePairScheduling"] isEqual:@YES] ||
+        ([s[@"currentPairOnly"] isEqual:@YES] && [s[@"manualPairOnly"] isEqual:@YES]);
+}
 static BOOL SGPlanDurations(NSDictionary *s,double now,double *a,double *b) {
     *a=[s[@"duration"] doubleValue];*b=[s[@"incomingDuration"] doubleValue];
-    if([s[@"automaticFuturePairScheduling"] isEqual:@YES]){
+    if(SGNeedsPairBounds(s)){
         NSDictionary *bounds=SGVerifiedNativeSourceBounds(s,now);if(!bounds)return NO;
         *a=[bounds[@"outgoingSeconds"] doubleValue];*b=[bounds[@"incomingSeconds"] doubleValue];
         return YES;
@@ -1164,6 +1251,7 @@ static BOOL SGEntryRequiresOrderedProof(NSDictionary *s) {
     NSDictionary *next = [tracks.firstObject isKindOfClass:NSDictionary.class] ? tracks.firstObject : nil;
     SGAutoDJContextKind k=SGAutoDJContextKindForURI(s[@"contextURI"]);
     return k==SGAutoDJContextTrack || SGAutoDJContextNeedsOrderedCatalogueRows(k) ||
+        ([s[@"currentPairOnly"] isEqual:@YES] && SGAutoDJContextIsCatalogue(k)) ||
         [metadata[@"autoplay.is_autoplay"] isEqual:@"true"] ||
         [next[@"provider"] isEqual:@"autoplay"] ||
         [queue[@"currentProvider"]isEqual:@"autoplay"] ||
@@ -1203,6 +1291,13 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     });
 }
 @implementation SGAutoDJStreamingRuntime {
+    NSDictionary *_preparedBadge;
+    NSDictionary *_renderSourceWindow; // main-thread observation, immutable during ranking
+    SGDJSourceClock _sourceClock; // one playback occurrence plus its confirmed successor
+    // Only the last immutable transition menu, never a player/source pointer.
+    NSData *_styleMenu;
+    NSDictionary *_styleOccurrence;
+    NSUInteger _styleSerial;
     NSArray *_musicalEvidencePair;
     NSMutableSet<NSArray *> *_musicalEvidenceSources;
     NSUInteger _musicalRevision;
@@ -1237,6 +1332,8 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     NSNumber *_outgoingRecipeToken, *_currentRestoreRecipeToken;
     BOOL _recipeCleanupAcknowledged;
     NSDictionary *_modeOperation;
+    NSArray *_menuWindowPair;
+    double _menuWindowEnd;
     NSDictionary *_portableIncomingAck;
     NSNumber *_outgoingModeToken, *_modeRestoreAckEpoch;
     BOOL _modeAcknowledged;
@@ -1249,7 +1346,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     SGAutoDJCurrentRefreshSubmitter _currentRecipeRefreshSubmitter;
     SGAutoDJCurrentRefreshSubmitter _autoplayRecipeSubmitter;
     SGAutoDJCurrentRefreshSubmitter _manualQueueOutgoingSubmitter;
-    NSDictionary *_autoplayNativeReceipt,*_autoplayPreAdmissionOccurrence;
+    NSDictionary *_autoplayNativeReceipt,*_autoplayPreAdmissionOccurrence,*_catalogueIncomingFade;
     NSUInteger _autoplayPreAdmissionRetries;
     BOOL _autoplayFreshEvidenceRetryUsed;
     NSDictionary *_liveOutgoingEchoBinding,*_liveOutgoingEchoAttemptedOccurrence;
@@ -1315,6 +1412,9 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     NSUInteger _generation, _requestID, _requests, _commits, _timeouts, _cancellations;
     BOOL _pending, _responseReceived, _acknowledged, _observed, _restoring, _stagedWaitingIncoming;
     BOOL _ownedObserved, _restoreNeeded, _restoreAcknowledged, _ownedModeConsumed;
+    BOOL _finalReadRequested, _stagedRebindAttempted, _stagedRebindPending, _suppressedForInsufficientLead;
+    NSUInteger _outgoingAckGeneration, _stagedPostAckEmptyReads, _stagedLastEmptyGen;
+    double _suppressedLeadCutoff;
     NSDictionary *_lastOwnershipMismatch;
     NSDictionary *_lastNativeDeadline;
     NSDictionary *_publicationWaitingForQueue;
@@ -1331,6 +1431,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     double _deadline, _retryAt, _stagedCutoff;
     NSMutableDictionary<NSData *, NSDictionary *> *_aheadCandidates;
     NSArray *_aheadScope;
+    NSArray *_clubChecked, *_clubUserQueue, *_clubUncertainQueue;
+    NSString *_clubDeferredUID, *_clubStatus;
+    NSDictionary *_clubInFlight, *_clubProposal;
+    id<SGAutoDJNativeLifetime> _clubLifetime;
+    NSObject *_clubTicket;
+    NSData *_clubEchoWire;
+    double _clubDeadline, _clubPollAt;
+    unsigned _clubReads;
     SGAutoDJFuturePair *_futurePair;
     NSData *(^_futureDurationRequest)(NSArray<NSString *> *);
     NSDictionary *_futureAction, *_futureWrite, *_futureCleanup, *_futurePlan;
@@ -1908,7 +2016,20 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     }
 }
 
+- (void)invalidateSourceClockForSeek {
+    SGDJClearSourceClock(&_sourceClock);
+}
+
 - (void)invalidate {
+    SGDJClearSourceClock(&_sourceClock);
+    [self invalidatePlanning];
+}
+
+// A natural pair change retires the planner, but may have just confirmed
+// the source clock of the promoted track at the beginning of this tick.
+- (void)invalidatePlanning {
+    [self cancelClubOrder];
+    ++_styleSerial; _styleMenu=nil; _styleOccurrence=nil;
     [self cancelLiveEchoAnalysis:@"runtime-invalidated"];
     SGAutoDJLiveOutgoingEchoCancel(@"runtime-invalidated");
     _liveOutgoingEchoBinding=nil;
@@ -1930,6 +2051,9 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     if (_ownedRecipe) _restoreNeeded = YES;
     [self cancelWork];
     _pair = nil; _plan = nil; _acknowledged = _observed = NO; _retryAt = 0; _stagedCutoff=0; _stagedWaitingIncoming=NO;
+    _finalReadRequested = _stagedRebindAttempted = _stagedRebindPending = NO;
+    _outgoingAckGeneration = _stagedPostAckEmptyReads = _stagedLastEmptyGen = 0;
+    if (_suppressedForInsufficientLead) { _suppressedPair = nil; _suppressedForInsufficientLead = NO; _suppressedLeadCutoff = 0; }
     _mixabilityReady = _mixabilityStopped = NO; _fetchAttempts = 0;
 }
 
@@ -2134,7 +2258,11 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
 
 - (BOOL)observeQueueWitnessForTypedControlChange:(NSDictionary *)s {
     if(!NSThread.isMainThread)return NO;
-    double now=_clock();NSDictionary *current=SGFreshOrderedCurrentMap(s,now);
+    // The planner tick can be deferred by outstanding queue reads during
+    // promotion. Take this already-supplied playback sample before that wait.
+    double now=_clock();
+    SGDJObserveSourceClock(&_sourceClock,s,_autoplayNativeReceipt,now);
+    NSDictionary *current=SGFreshOrderedCurrentMap(s,now);
     NSDictionary *w=[s[@"orderedQueueWitness"]isKindOfClass:NSDictionary.class]?s[@"orderedQueueWitness"]:nil;
     NSString *revision=SGText(w[@"queueRevision"]);
     NSNumber *control=SGCanonicalEpoch(s,@"controlRevision");
@@ -2183,6 +2311,253 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     return changed;
 }
 
+// Protect the planned A→B mix. Only B's uncommitted follower may change.
+// Lookahead already owns the comparison data. No new analysis requests,
+// player seeks or skips. A manual edit retires this feature for that queue.
+- (BOOL)clubContext:(NSDictionary *)s queue:(NSDictionary *)q at:(double)now {
+    if (![_aheadCandidates count] || ![s[@"clubOrderEnabled"] isEqual:@YES] ||
+        ![s[@"prefetchUpcomingTracks"] isEqual:@YES] || !_transport ||
+        ![self eligible:s] || [s[@"sing"] boolValue] || [s[@"sleepTimerActive"] boolValue] ||
+        [s[@"loading"] boolValue] || [s[@"airPlay"] boolValue] ||
+        [s[@"preserveUpcomingGapless"] boolValue] || [s[@"manualPairOnly"] boolValue] ||
+        [s[@"position"] doubleValue]<4. || [s[@"duration"] doubleValue]-[s[@"position"] doubleValue]<60. ||
+        [s[@"position"] doubleValue]>.5*[s[@"duration"] doubleValue] ||
+        _queueChangePending || _restoring || _restoreNeeded || _stagedRebindPending ||
+        _autoDraining || _autoPending || _autoCandidateID || _futureAction || _futureWrite || _futureCleanup ||
+        [[_futurePair status][@"catalogueReady"] boolValue] ||
+        _futureExclusive || _futureCleaning || _autoFault || _firstRefreshUnknown ||
+        _firstRefreshCleanupUnknown || _firstRefreshPending || _firstRefreshCleanupPending ||
+        _entryPending || _pending || _lifetime || _modeOperation || _metadataToken ||
+        !SGHasAdjacentFuturePair(s) || !isfinite(now)) return NO;
+    NSArray *rows=q[@"nextTracks"];
+    if (rows.count<4 || ![q[@"setQueueSourceWire"] isKindOfClass:NSData.class] ||
+        ![rows[0][@"provider"] isEqual:@"autoplay"] ||
+        ![rows[1][@"provider"] isEqual:@"autoplay"] ||
+        [rows[1][@"uid"] isEqual:_clubDeferredUID] ||
+        ![rows[1][@"uid"] isEqual:s[@"futureIdentities"][1][@"uid"]] ||
+        ![rows[1][@"uri"] isEqual:s[@"futureIdentities"][1][@"uri"]]) return NO;
+    NSArray *scope=@[s[@"sessionID"],s[@"contextURI"]];
+    if ([scope isEqual:_clubUserQueue] || [scope isEqual:_clubUncertainQueue]) return NO;
+    // Saved pair favorites are intentional boundaries, too.
+    return [SGDJPairProfile(s[@"uri"],s[@"nextURI"])[@"style"] isEqual:@"Automatic"];
+}
+- (BOOL)clubWindow:(NSDictionary *)s at:(double)now {
+    NSDictionary *q=s[@"orderedQueueWitness"];
+    if (![self clubContext:s queue:q at:now] ||
+        ![SGAutoDJOrderedCurrentPairAdmission(q,s,now)[@"allowed"] isEqual:@YES]) return NO;
+    NSDictionary *ready=[self playerMixReadyPair];
+    return ready && [ready[@"uri"] isEqual:s[@"uri"]] && [ready[@"uid"] isEqual:s[@"uid"]] &&
+        [ready[@"nextURI"] isEqual:s[@"nextURI"]] && [ready[@"nextUID"] isEqual:s[@"nextUID"]] &&
+        [ready[@"playbackID"] isEqual:s[@"playbackID"]] &&
+        [ready[@"controlRevision"] isEqual:s[@"controlRevision"]] &&
+        ![ready[@"observationOnly"] boolValue] &&
+        [ready[@"startAms"] doubleValue]/1000.>[s[@"position"] doubleValue]+30.;
+}
+
+- (void)prepareClubOrder:(NSDictionary *)s now:(double)now {
+    if (![s[@"clubOrderEnabled"] boolValue] || _clubInFlight || _clubProposal || _clubTicket ||
+        _aheadCandidates.count<3 || !s[@"orderedQueueWitness"] ||
+        [_clubChecked isEqual:SGOccurrence(s)] || ![self clubWindow:s at:now]) return;
+    NSDictionary *queue=s[@"orderedQueueWitness"];
+    NSArray *rows=queue[@"nextTracks"];
+    NSUInteger count=MIN((NSUInteger)4,rows.count-1);
+    NSMutableArray *menus=[NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i=0;i<count;i++) {
+        NSDictionary *a=rows[i],*b=rows[i+1];
+        if (![a[@"provider"] isEqual:@"autoplay"] || ![b[@"provider"] isEqual:@"autoplay"] ||
+            ![b[@"initialSegment"] isEqual:@YES] || SGDJFavorite(a[@"uri"],b[@"uri"])) return;
+        NSData *key=SGAutoDJComputedTransitionsRequest(a[@"uri"],b[@"uri"],1,1,NULL);
+        NSDictionary *cache=key ? _aheadCandidates[key] : nil;
+        if (!cache[@"bytes"] || [cache[@"expires"] doubleValue]<=now) return;
+        [menus addObject:cache[@"bytes"]];
+    }
+    NSArray *occurrence=SGOccurrence(s), *pair=SGPair(s);
+    const double expires=now+2.;
+    _clubChecked=occurrence;
+    _clubStatus=@"comparing";
+    NSObject *ticket=_clubTicket=[NSObject new];
+    __weak typeof(self) weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ @autoreleasepool {
+        NSMutableArray *profiles=[NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i=0;i<count;i++) {
+            id duration=rows[i][@"metadata"][@"duration"];
+            if (![duration isKindOfClass:NSString.class] || !SGUnsignedDecimalString(duration)) break;
+            NSDictionary *p=SGAutoDJClubSourceProfile(menus[i],rows[i][@"uri"],rows[i+1][@"uri"],[duration doubleValue]/1000.);
+            if (!p) break;
+            [profiles addObject:p];
+        }
+        id lastDuration=rows[count][@"metadata"][@"duration"];
+        if (profiles.count==count && [lastDuration isKindOfClass:NSString.class] && SGUnsignedDecimalString(lastDuration)) {
+            NSDictionary *last=SGAutoDJClubSuccessorProfile(menus.lastObject,rows[count-1][@"uri"],
+                rows[count][@"uri"],[lastDuration doubleValue]/1000.);
+            if (last) [profiles addObject:last];
+        }
+        NSUInteger index=profiles.count>=count ? SGDJClubPromotion(rows,profiles) : NSNotFound;
+        NSData *request=index!=NSNotFound ? SGAutoDJOrderedClubRequest(queue,index) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) owner=weakSelf;
+            if (!owner || owner->_clubTicket!=ticket) return;
+            owner->_clubTicket=nil;
+            double completed=owner->_clock();
+            if (request && (!isfinite(completed) || completed<now || completed>=expires)) {
+                owner->_clubStatus=@"expired";
+                return;
+            }
+            owner->_clubStatus=profiles.count<count ? @"insufficient-analysis" :
+                index==NSNotFound ? @"kept-order" : !request ? @"protected-order" : @"prepared";
+            if (request) owner->_clubProposal=@{@"pair":pair,@"queue":queue,@"index":@(index),
+                @"request":request,@"expires":@(expires)};
+            if (request && owner.clubOrderDidChange) owner.clubOrderDidChange();
+        });
+    } });
+}
+- (void)cancelClubOrder {
+    if (_clubTicket || _clubProposal || _clubInFlight) _clubStatus=@"interrupted";
+    _clubTicket=nil; _clubProposal=nil; _clubEchoWire=nil;
+    if (!_clubInFlight) return;
+    _clubInFlight=nil;
+    id<SGAutoDJNativeLifetime> life=_clubLifetime; _clubLifetime=nil;
+    if ([life respondsToSelector:@selector(cancel)]) {
+        if ([life respondsToSelector:@selector(acquire)]) [life acquire];
+        [life cancel];
+    }
+}
+- (void)preserveUserQueueOrder {
+    if (!NSThread.isMainThread) return;
+    NSDictionary *live=_snapshot();
+    _clubUserQueue=@[SGText(live[@"sessionID"]),SGText(live[@"contextURI"])];
+    [self cancelClubOrder];
+    _clubStatus=@"user-queue";
+}
+// A GetQueue receipt can expire during background ranking. Leave the normal
+// prerequisite reader free to refresh it, without extending the comparison's
+// deadline. Only a newer receipt can release a proposal once it has waited.
+- (BOOL)clubProposalReady:(NSDictionary *)live at:(double)now {
+    NSDictionary *proposal=_clubProposal, *old=proposal[@"queue"], *q=live[@"orderedQueueWitness"];
+    if (!proposal) return NO;
+    BOOL current=now<[proposal[@"expires"] doubleValue] && now>=[old[@"receivedAt"] doubleValue] &&
+        [proposal[@"pair"] isEqual:SGPair(live)] && SGCanonicalEpoch(live,@"controlRevision") &&
+        (!q || [q isKindOfClass:NSDictionary.class]);
+    NSNumber *generation=old[@"acceptedGeneration"], *received=old[@"receivedAt"];
+    if (current && q && q!=old) {
+        generation=SGCanonicalEpoch(q,@"acceptedGeneration");
+        received=q[@"receivedAt"];
+        current=generation.unsignedLongLongValue>=[old[@"acceptedGeneration"] unsignedLongLongValue] &&
+            [received isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)received)!=CFBooleanGetTypeID() &&
+            received.doubleValue>=[old[@"receivedAt"] doubleValue] && received.doubleValue<=now;
+        if (current) {
+            // Only the read envelope may differ. Compare the revision, bytes,
+            // bound identity and decoded rows, including any manual edits.
+            NSMutableDictionary *content=[q mutableCopy];
+            content[@"acceptedGeneration"]=old[@"acceptedGeneration"];
+            content[@"receivedAt"]=old[@"receivedAt"];
+            current=[old isEqual:content];
+        }
+    }
+    if (current && (!q || now-received.doubleValue>1.)) {
+        if ([self clubContext:live queue:old at:now]) {
+            if (generation.unsignedLongLongValue>[proposal[@"waitThrough"] unsignedLongLongValue]) {
+                NSMutableDictionary *waiting=[proposal mutableCopy];
+                waiting[@"waitThrough"]=generation;
+                _clubProposal=[waiting copy];
+            }
+            _clubStatus=@"awaiting-witness";
+            return NO;
+        }
+    } else if (current && generation.unsignedLongLongValue>[proposal[@"waitThrough"] unsignedLongLongValue] &&
+               ![self reservesNativeTransport] && [self clubWindow:live at:now]) return _clubProposal==proposal;
+    _clubProposal=nil;
+    _clubStatus=@"expired";
+    return NO;
+}
+- (BOOL)submitClubOrderIfIdle:(dispatch_block_t)invalidateReads {
+    if (!NSThread.isMainThread || !_clubProposal || _clubInFlight || !invalidateReads) return NO;
+    NSDictionary *live=_snapshot(), *q=live[@"orderedQueueWitness"];
+    double now=_clock();
+    if (![self clubProposalReady:live at:now]) return NO;
+    NSDictionary *proposal=_clubProposal; _clubProposal=nil;
+    // One attempt per occurrence. A timeout never causes a replay. Until
+    // byte-preserving readback, don't attempt another edit in this station.
+    _clubInFlight=proposal;
+    _clubUncertainQueue=@[live[@"sessionID"],live[@"contextURI"]];
+    _clubDeferredUID=q[@"nextTracks"][1][@"uid"];
+    _clubDeadline=now+2.; _clubPollAt=now+.10; _clubReads=0; _clubEchoWire=nil;
+    _clubStatus=@"awaiting-readback";
+    invalidateReads();
+    if (_clubInFlight!=proposal) return NO;
+    __weak typeof(self) weakSelf=self;
+    id life=[self callPlayerMethod:@"SetQueue" payload:proposal[@"request"] response:^(NSData *data) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) owner=weakSelf;
+            if (!owner || owner->_clubInFlight!=proposal) return;
+            owner->_clubLifetime=nil;
+            // A reply cannot prove the ordering. Only a fresh native queue can.
+            if (!SGAutoDJContextUpdateSucceeded(data,NULL) && !owner->_clubEchoWire && !owner->_clubTicket)
+                owner->_clubStatus=@"awaiting-readback-after-error";
+            if (owner.clubOrderDidChange) owner.clubOrderDidChange();
+        });
+    }];
+    if (_clubInFlight==proposal) _clubLifetime=life;
+    return YES;
+}
+
+- (BOOL)claimClubOrderRead {
+    if (!NSThread.isMainThread || !_clubInFlight || _clubTicket || _clubEchoWire || _clubReads>=6) return NO;
+    double now=_clock();
+    if (!isfinite(now) || now<_clubPollAt || now>=_clubDeadline) return NO;
+    _clubPollAt=now+.24;
+    ++_clubReads;
+    return YES;
+}
+
+- (BOOL)awaitingClubOrderEcho {
+    if (!NSThread.isMainThread || !_clubInFlight) return NO;
+    NSDictionary *pending=_clubInFlight, *live=_snapshot(), *after=live[@"orderedQueueWitness"];
+    double now=_clock();
+    if (![pending[@"pair"] isEqual:SGPair(live)] || ![live[@"clubOrderEnabled"] boolValue] ||
+        ![self eligible:live] || !isfinite(now) || now>=_clubDeadline) {
+        [self cancelClubOrder];
+        return NO;
+    }
+    if (_clubTicket) return YES; // keep the writer reserved during comparison
+    NSDictionary *before=pending[@"queue"];
+    if (_clubEchoWire) {
+        // The ordered service and the player's visible queue update separately.
+        // Don't let B→C planning start against the previous player projection.
+        NSArray *rows=before[@"nextTracks"];
+        NSDictionary *winner=rows[[pending[@"index"] unsignedIntegerValue]];
+        if (!SGHasAdjacentFuturePair(live) ||
+            ![live[@"futureIdentities"][1][@"uri"] isEqual:winner[@"uri"]] ||
+            ![live[@"futureIdentities"][1][@"uid"] isEqual:winner[@"uid"]]) return YES;
+        BOOL consistent=!after || [after[@"setQueueSourceWire"] isEqual:_clubEchoWire];
+        if (consistent) _clubUncertainQueue=nil;
+        _clubInFlight=nil; _clubLifetime=nil; _clubEchoWire=nil;
+        _clubStatus=consistent ? @"confirmed" : @"unconfirmed";
+        return NO;
+    }
+    if (!after || [before[@"queueRevision"] isEqual:after[@"queueRevision"]] ||
+        ![SGAutoDJOrderedCurrentPairAdmission(after,live,now)[@"allowed"] isEqual:@YES]) return YES;
+    _clubStatus=@"checking-order";
+    NSObject *ticket=_clubTicket=[NSObject new];
+    __weak typeof(self) weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ @autoreleasepool {
+        BOOL applied=SGAutoDJOrderedClubEcho(before,after,[pending[@"index"] unsignedIntegerValue]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) owner=weakSelf;
+            if (!owner || owner->_clubTicket!=ticket || owner->_clubInFlight!=pending) return;
+            owner->_clubTicket=nil;
+            if (applied) {
+                owner->_clubEchoWire=after[@"setQueueSourceWire"];
+                owner->_clubStatus=@"waiting-for-player-order";
+            } else {
+                owner->_clubStatus=@"unconfirmed"; owner->_clubInFlight=nil; owner->_clubLifetime=nil;
+            }
+            if (owner.clubOrderDidChange) owner.clubOrderDidChange();
+        });
+    } });
+    return YES;
+}
+
 // Cache only the immutable native analysis bytes. Duration, queue ownership and
 // pair-occurrence checks still run at the time a recipe is selected.
 - (void)prepareUpcomingCandidates:(NSDictionary *)s now:(double)now {
@@ -2199,7 +2574,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         ![queue[@"currentURI"] isEqual:s[@"uri"]] || now-[queue[@"receivedAt"] doubleValue]>1) return;
     if (!_aheadCandidates) _aheadCandidates=[NSMutableDictionary dictionary];
     NSMutableDictionary<NSData *, NSArray *> *rowsByRequest=[NSMutableDictionary dictionary];
-    for (NSUInteger i=1; i<MIN(rows.count,3u); i++) {
+    for (NSUInteger i=1; i<MIN(rows.count,5u); i++) {
         NSDictionary *a=rows[i-1], *b=rows[i];
         if (![a[@"kind"] isEqual:@"track"] || ![b[@"kind"] isEqual:@"track"] ||
             ![a[@"structurallyComplete"] boolValue] || ![b[@"structurallyComplete"] boolValue]) break;
@@ -2228,14 +2603,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             });
         }
         __weak typeof(self) weakSelf=self;
-        id life=[_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:key onResponse:^(NSData *data) {
+        id life=[_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:key onResponse:analysisCallback(^(NSData *data) {
             NSData *bytes=[data isKindOfClass:NSData.class] && data.length && data.length<=4*1024*1024 ? [data copy] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 typeof(self) owner=weakSelf;
                 if (!owner || owner->_aheadCandidates[key][@"token"]!=token || !bytes) return;
                 owner->_aheadCandidates[key]=@{@"bytes":bytes,@"expires":@(owner->_clock()+300)};
             });
-        }];
+        })];
         if (life) entry[@"lifetime"]=life;
     }
 }
@@ -2245,7 +2620,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         response(entry[@"bytes"]);
         return nil;
     }
-    return [_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:request onResponse:response];
+    return [_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:request onResponse:analysisCallback(response)];
 }
 
 - (void)setTransport:(id<SGAutoDJNativeTransport>)transport {
@@ -2341,7 +2716,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     if(!request){_entryPending=NO;_entryReason=error?:@"native-analysis-unavailable";return;}
     _entryDeadline=fmin(_entryStartedAt+18,now+8);_entryReason=@"read-only-native-analysis";
     __weak typeof(self)weak=self;
-    id<SGAutoDJNativeLifetime> life=[_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:request onResponse:^(NSData *data){
+    id<SGAutoDJNativeLifetime> life=[_transport callSingle:SGAutomixService method:@"GetComputedTransitions" payload:request onResponse:analysisCallback(^(NSData *data){
         NSData *bytes=[data isKindOfClass:NSData.class]&&data.length<=4*1024*1024?[data copy]:nil;
         dispatch_async(dispatch_get_main_queue(),^{
             typeof(self)self=weak;if(!self || generation!=self->_entryGeneration || !self->_entryPending || ![self->_entryReason isEqual:@"read-only-native-analysis"])return;
@@ -2417,7 +2792,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                 });
             });
         });
-    }];
+    })];
     if(_entryPending&&generation==_entryGeneration)_entryLifetime=life;
 }
 - (NSDictionary *)entryFlowStatus:(NSDictionary *)s now:(double)now {
@@ -2540,9 +2915,36 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     return optedIn||nativeAllowed||userAutomaticOptIn||diagnosticOptIn;
 }
 
+// This admits selection inside a player request only. Queue writes still require
+// a fresh ordered receipt. Preserve edited playlists and explicit opt-outs.
+- (BOOL)canUsePlayerMenuForSnapshot:(NSDictionary *)s {
+    if (![s[@"currentPairOnly"] isEqual:@YES] || ![self eligible:s] || ![self modeReady:s] ||
+        _pending || _restoring || _ownedRecipe || _modeOperation || _queueChangePending ||
+        _autoActive || _futureExclusive || _restoreNeeded || [s[@"loading"] boolValue] ||
+        [s[@"sleepTimerActive"] boolValue] || [s[@"sing"] boolValue] ||
+        SGAutoDJContextKindForURI(s[@"contextURI"]) == SGAutoDJContextUnsupported ||
+        [s[@"uid"] hasPrefix:@"automix_preview_"] || [s[@"nextUID"] hasPrefix:@"automix_preview_"] ||
+        [s[@"uri"] isEqual:s[@"nextURI"]] || [s[@"uid"] isEqual:s[@"nextUID"]]) return NO;
+    for (NSDictionary *map in @[s[@"metadata"],s[@"nextMetadata"]]) {
+        if (map[SGTransactionKey] || (map[SGModeKey] && ![map[SGModeKey] isEqual:@"auto"]) ||
+            map[@"automix.transition_uri"] || map[SGRecipeKey]) return NO;
+    }
+    return YES;
+}
+
 - (void)clearOwnership {
     _ownedRecipe = nil; _priorValues = nil; _restoreValues=_publicationValues=nil; _ownedOccurrence = nil;
     _ownedObserved = _restoreNeeded = _restoreAcknowledged = _ownedModeConsumed = NO;
+    _finalReadRequested = _stagedRebindAttempted = _stagedRebindPending = NO;
+    _outgoingAckGeneration = _stagedPostAckEmptyReads = _stagedLastEmptyGen = 0;
+}
+
+- (NSString *)outgoingSettlementState {
+    if (_ownedObserved && _acknowledged && _ownedRecipe) return @"applied-confirmed";
+    if (_stagedRebindPending) return @"rebinding";
+    if (_acknowledged && _ownedRecipe && !_ownedObserved) return @"acknowledged-unapplied";
+    if (_pending && _ownedRecipe && !_responseReceived) return @"submitted";
+    return @"idle";
 }
 
 - (BOOL)matchesPrior:(NSDictionary *)metadata {
@@ -2637,7 +3039,12 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         @"ownedObserved":@(_ownedObserved),@"restoring":@(_restoring)};
     [self cancelWork]; [self clearOwnership];
     _plan = nil; _acknowledged = _observed = NO; _suppressedPair = SGPair(s);
-    [self note:@"native-override" detail:@"Spotify changed this pair's transition; preserving its replacement"];
+    if (s[@"searchFallbackStart"] && ![_lastOwnershipMismatch[@"ownedObserved"] boolValue] &&
+        ![_lastOwnershipMismatch[@"recipePresent"] boolValue]) {
+        [self note:@"fallback" detail:@"Outgoing recipe never appeared before ownership changed"];
+    } else {
+        [self note:@"native-override" detail:@"Spotify changed this pair's transition; preserving its replacement"];
+    }
 }
 
 - (void)restoreIfOwned:(NSDictionary *)s {
@@ -2721,7 +3128,26 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     }];
 }
 
-- (NSDictionary *)retryInterruptedPlaylistMode:(NSDictionary *)s now:(double)now {
+// A 9.2.4 track station materializes recommendations in the ordered queue.
+ // Bind the edit to the same admission used by planning and to NEXT[0].
+static BOOL SGPortableQueueTarget(NSDictionary *s, NSDictionary *row, double now) {
+    NSDictionary *queue=s[@"orderedQueueWitness"];
+    if (!row || ![queue[@"setQueueSourceWire"] isKindOfClass:NSData.class] ||
+        ![row[@"initialSegment"] isEqual:@YES]) return NO;
+    NSDictionary *admission=SGAutoDJOrderedCurrentPairAdmission(queue,s,now);
+    if (![admission[@"allowed"] isEqual:@YES]) return NO;
+    if ([row[@"provider"] isEqual:@"queue"]) return SGManualQueueNextAdmission(row,s,now);
+    if ([row[@"provider"] isEqual:@"context"])
+        return SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(s[@"contextURI"])) &&
+            [queue[@"currentProvider"] isEqual:@"context"] && [row[@"complete"] isEqual:@YES];
+    return [row[@"provider"] isEqual:@"autoplay"] && [row[@"structurallyComplete"] isEqual:@YES] &&
+        (([admission[@"manualCurrentVerified"] isEqual:@YES] &&
+          [admission[@"providerPolicy"] isEqual:@"manual-current-to-autoplay-next-zero-v1"]) ||
+         SGRecommendationPublicationAdmitted(admission) ||
+         [admission[@"providerPolicy"] isEqual:@"catalogue-autoplay-next-zero-v1"]);
+}
+
+- (NSDictionary *)retryInterruptedPortableMode:(NSDictionary *)s now:(double)now {
     NSDictionary *ack=_portableIncomingAck;
     if (!ack || ![s[@"currentPairOnly"] isEqual:@YES] ||
         ![ack[@"pair"] isEqual:SGLiveEchoReadPairKey(s)]) return nil;
@@ -2731,9 +3157,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     // Only a newly fetched NEXT[0] can authorize a new revision-bound request.
     if (!row || [queue[@"receivedAt"] doubleValue]<[ack[@"deadline"] doubleValue] ||
         [queue[@"acceptedGeneration"] unsignedLongLongValue]<=[ack[@"generation"] unsignedLongLongValue] ||
-        ![queue[@"currentProvider"] isEqual:@"context"] || ![row[@"provider"] isEqual:@"context"] ||
-        ![row[@"canonicalMode"] isEqual:@"absent"] || ![queue[@"setQueueSourceWire"] isKindOfClass:NSData.class] ||
-        ![SGAutoDJOrderedCurrentPairAdmission(queue,s,now)[@"allowed"] isEqual:@YES]) return nil;
+        ![row[@"canonicalMode"] isEqual:@"absent"] || !SGPortableQueueTarget(s,row,now)) return nil;
     NSDictionary *retry=[_modes retryUnobservedIncomingOperation:ack[@"operation"]];
     if (!retry) return nil;
     _portableIncomingAck=nil;
@@ -2752,17 +3176,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     // playlist row. Use the player's revision-bound queue command for that
     // exact NEXT[0] only. Never reconstruct a row from the player projection.
     if ([s[@"currentPairOnly"] isEqual:@YES] &&
-        SGAutoDJContextKindForURI(s[@"contextURI"])==SGAutoDJContextPlaylist &&
         [operation[@"uri"] isEqual:s[@"nextURI"]] && [operation[@"uid"] isEqual:s[@"nextUID"]] &&
         [operation[@"sessionID"] isEqual:s[@"sessionID"]] && [operation[@"contextURI"] isEqual:s[@"contextURI"]]) {
         double at=_clock();
         NSDictionary *receipt=s[@"orderedQueueWitness"];
         NSDictionary *incoming=SGFreshOrderedNextRow(s,at);
         BOOL restoring=[kind isEqual:@"mode-restore"];
-        if ([receipt[@"currentProvider"] isEqual:@"context"] && [incoming[@"provider"] isEqual:@"context"] &&
-            [incoming[@"complete"] isEqual:@YES] && [incoming[@"initialSegment"] isEqual:@YES] &&
-            [incoming[@"canonicalMode"] isEqual:restoring ? @"auto" : @"absent"] &&
-            [SGAutoDJOrderedCurrentPairAdmission(receipt,s,at)[@"allowed"] isEqual:@YES]) {
+        if (SGPortableQueueTarget(s,incoming,at) &&
+            [incoming[@"canonicalMode"] isEqual:restoring ? @"auto" : @"absent"]) {
             method=@"SetQueue";
             NSDictionary *target=@{@"role":@"next",@"rawIndex":@0,@"uri":operation[@"uri"],@"uid":operation[@"uid"],
                 @"expectedMetadata":incoming[@"metadata"],@"replacementMetadata":operation[@"metadata"]};
@@ -2808,8 +3229,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     _modeOperation=operation; _modeAcknowledged=NO; _modeRestoreAckEpoch=nil; _pending=YES; _restoring=[kind isEqual:@"mode-restore"];
     _deadline=_clock()+8; _responseReceived=NO; ++_requests;
     BOOL captureQueueAck=[method isEqual:@"SetQueue"] && !_restoring &&
-        ![operation[@"orderedRetry"] boolValue] && [s[@"currentPairOnly"] isEqual:@YES] &&
-        SGAutoDJContextKindForURI(s[@"contextURI"])==SGAutoDJContextPlaylist;
+        ![operation[@"orderedRetry"] boolValue] && [s[@"currentPairOnly"] isEqual:@YES];
     NSNumber *queueGeneration=captureQueueAck ? SGCanonicalEpoch(s[@"orderedQueueWitness"],@"acceptedGeneration") : nil;
     NSArray *queuePair=queueGeneration ? SGLiveEchoReadPairKey(s) : nil;
     NSUInteger generation=_generation, requestID=++_requestID;
@@ -2893,6 +3313,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     NSDictionary *fresh = _snapshot();
     _publicationWaitingForQueue=nil;
     if(![self eligible:fresh]||!SGSamePair(fresh,pair)){[self invalidate];return;}
+    NSDictionary *detail=[plan[@"dj"] isKindOfClass:NSDictionary.class] ? plan[@"dj"] : nil;
+    NSNumber *projected=detail[@"earlierSourceSeconds"];
+    if (projected && (!SGDJClockNumber(projected) || !SGDJClockNumber(plan[@"outgoingSourceSeconds"]) ||
+        projected.doubleValue!=SGDJSourceClockProjection(&_sourceClock,fresh,[plan[@"outgoingSourceSeconds"] doubleValue]))) {
+        [self cancelWork]; _retryAt=0.;
+        [self note:@"waiting" detail:@"The source clock changed before transition publication"];
+        return;
+    }
     NSNumber *plannedPresentationDuration = plan[@"presentationDurationSeconds"];
     if (plannedPresentationDuration &&
         fabs(plannedPresentationDuration.doubleValue - [fresh[@"duration"] doubleValue]) > .25) {
@@ -2984,13 +3412,28 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     BOOL recipesValid=[_recipes reconcileEnabled:[fresh[@"enabled"] boolValue] sessionID:SGText(fresh[@"sessionID"]) contextURI:SGText(fresh[@"contextURI"]) records:SGRecipeLeaseRecords(fresh,SGLeaseRecords(fresh),_clock()) error:&leaseError];
     if(!modesValid || !recipesValid){[self cancelWork];[self note:@"fallback" detail:leaseError ?: @"Track metadata changed before publication"];return;}
     [self reconcileOwnership:fresh];
-    if (_restoreNeeded || [SGPair(fresh) isEqual:_suppressedPair]) return;
+    NSDictionary *previousStyle=nil;
+    if (plan[@"replaceStyleReceipt"]) {
+        NSDictionary *old=_autoplayNativeReceipt;
+        if (_restoreNeeded || ![old[@"state"] isEqual:@"applied"] ||
+            ![old[@"occurrence"] isEqual:plan[@"pairOccurrence"]] ||
+            ![old[@"recipeSHA256"] isEqual:plan[@"replaceStyleReceipt"]] ||
+            ![plan[@"matchedPreference"] isEqual:SGDJProfile()[@"style"]] ||
+            [old[@"startAms"] doubleValue]/1000.-[fresh[@"position"] doubleValue]<=12 ||
+            !SGRecommendationPublicationAdmitted(admission) || !_autoplayRecipeSubmitter ||
+            !SGNativeRecommendationContextReady(fresh) ||
+            ![SGFreshOrderedNextRow(fresh,_clock())[@"provider"] isEqual:@"autoplay"]) {
+            _pending=NO; return;
+        }
+        previousStyle=old;
+    }
+    if (_restoreNeeded || (!previousStyle && [SGPair(fresh) isEqual:_suppressedPair])) return;
     double aEnd = ([plan[@"startAms"] doubleValue] + [plan[@"durationMs"] doubleValue]) / 1000;
     double bDuration = [plan[@"durationMs"] doubleValue] / 1000;
     if ([plan[@"isBeatmatched"] boolValue]) bDuration *= [plan[@"speedB"] doubleValue] / [plan[@"speedA"] doubleValue];
     double bEnd = [plan[@"startBms"] doubleValue] / 1000 + bDuration;
     double outgoingDuration=0,incomingDuration=0;
-    BOOL exactSourceBounds=SGSourceProbe(fresh)||[self automaticWanted:fresh];
+    BOOL exactSourceBounds=SGSourceProbe(fresh)||SGNeedsPairBounds(fresh);
     BOOL durationBoundsValid=SGPlanDurations(fresh,exactSourceBounds ? _clock() : 0,&outgoingDuration,&incomingDuration);
     double presentationDuration = [fresh[@"duration"] doubleValue];
     double renderEnd = [plan[@"startAms"] doubleValue] / 1000. + [plan[@"renderDurationSeconds"] doubleValue];
@@ -3004,14 +3447,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     double endLimit = plannedEnvelope ? outgoingDuration : presentationDuration;
     BOOL missesPlaybackEnd = plan[@"presentationDurationSeconds"] && endLimit > 0 &&
         (plannedEnvelope || endLimit < outgoingDuration) && fmax(aEnd, renderEnd) > endLimit + .0005;
-    NSDictionary *currentSourceProof=[self automaticWanted:fresh]?SGVerifiedNativeSourceBounds(fresh,_clock()):nil;
+    NSDictionary *currentSourceProof=SGNeedsPairBounds(fresh)?SGVerifiedNativeSourceBounds(fresh,_clock()):nil;
 #if SG_DRIVER
     if(!currentSourceProof&&SGSourceProbe(fresh))currentSourceProof=SGAutoDJDiagnosticSourceBounds(fresh,_clock());
     NSDictionary *diagnosticBinding=[plan[@"diagnosticSelectorBinding"] isKindOfClass:NSDictionary.class]?plan[@"diagnosticSelectorBinding"]:nil;
     BOOL diagnosticBoundsValid=!diagnosticBinding || (currentSourceProof&&
         [diagnosticBinding[@"sourceDurationToken"] isEqual:currentSourceProof[@"token"]]);
 #endif
-    if (!durationBoundsValid || missesPlaybackEnd || ([self automaticWanted:fresh]&&(!currentSourceProof||![plan[@"sourceDurationToken"]isEqual:currentSourceProof[@"token"]])) ||
+    if (!durationBoundsValid || missesPlaybackEnd || ((SGNeedsPairBounds(fresh)||[plan[@"manualPairBound"] boolValue])&&(!currentSourceProof||![plan[@"sourceDurationToken"]isEqual:currentSourceProof[@"token"]])) ||
 #if SG_DRIVER
         !diagnosticBoundsValid ||
 #endif
@@ -3024,15 +3467,49 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         [self invalidate]; [self note:@"waiting" detail:@"Playback changed before the plan was ready"]; return;
     }
     NSDictionary *nativeQueueNext=SGFreshOrderedNextRow(fresh,_clock());
-    if (_autoplayRecipeSubmitter && SGRecommendationPublicationAdmitted(admission) &&
-        [nativeQueueNext[@"provider"] isEqual:@"autoplay"] &&
-        SGNativeRecommendationContextReady(fresh)) {
+    BOOL nativeRecommendation=_autoplayRecipeSubmitter && SGRecommendationPublicationAdmitted(admission);
+    BOOL recommendationReady=nativeRecommendation && [nativeQueueNext[@"provider"] isEqual:@"autoplay"] &&
+        SGNativeRecommendationContextReady(fresh);
+    // Both songs may already be station rows, even though the player still
+    // reports the album as its context. During a fresh context read the
+    // station lookup is temporarily absent. A generic album write can ACK
+    // without ever reaching either row and then block the following pair.
+    // Defer before taking ownership. The next tick revalidates the original
+    // pair, transport, queue, source clocks and existing publication deadline.
+    if (nativeRecommendation && !recommendationReady && !fresh[@"cachedContextFlags"] &&
+        [fresh[@"currentPairOnly"] isEqual:@YES] && [fresh[@"automaticFuturePairScheduling"] isEqual:@YES] &&
+        [fresh[@"nativeContextPolicy"] isKindOfClass:NSDictionary.class] &&
+        [admission[@"providerPolicy"] isEqual:@"same-provider-autoplay-prefix-v1"] &&
+        SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(fresh[@"contextURI"]))) {
+        _publicationWaitingForQueue=@{@"plan":plan,@"pair":pair};
+        [self note:@"awaiting-recommendation-proof" detail:@"Waiting for the confirmed station context before publication"];
+        return;
+    }
+    if (recommendationReady) {
         NSDictionary *occurrence=SGPlanOccurrence(fresh,fresh[@"uri"],fresh[@"uid"],fresh[@"nextURI"],fresh[@"nextUID"]);
+        [self reconcileAppliedControlRevision:fresh occurrence:occurrence];
+        // A refreshed playback ID can still refer to the same materialized rows.
+        // Reuse the applied handoff only when the active row retains its exact recipe.
+        NSDictionary *prior = _autoplayNativeReceipt[@"occurrence"];
+        if ([_autoplayNativeReceipt[@"state"] isEqual:@"applied"] && prior &&
+            ![prior[@"playbackID"] isEqual:occurrence[@"playbackID"]]) {
+            NSMutableDictionary *rebound = [prior mutableCopy];
+            rebound[@"playbackID"] = occurrence[@"playbackID"];
+            NSString *encoded = SGText(SGRecipeCurrentMap(fresh, _clock())[SGRecipeKey]);
+            NSData *active = encoded.length && encoded.length <= 65536 ?
+                [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+            if ([rebound isEqual:occurrence] && active.length &&
+                [SGRecipeSHA256(active) isEqual:_autoplayNativeReceipt[@"recipeSHA256"]]) {
+                NSMutableDictionary *receipt = [_autoplayNativeReceipt mutableCopy];
+                receipt[@"occurrence"] = occurrence;
+                _autoplayNativeReceipt = [receipt copy];
+            }
+        }
         if(![_autoplayPreAdmissionOccurrence isEqual:occurrence]){
             _autoplayPreAdmissionOccurrence=[occurrence copy];_autoplayPreAdmissionRetries=0;
             _autoplayFreshEvidenceRetryUsed=NO;
         }
-        if ([_autoplayNativeReceipt[@"occurrence"] isEqual:occurrence] &&
+        if (!previousStyle && [_autoplayNativeReceipt[@"occurrence"] isEqual:occurrence] &&
             ![_autoplayNativeReceipt[@"state"] isEqual:@"not-admitted"]) {
             [self cancelWork];
             _suppressedPair=pair;
@@ -3040,32 +3517,35 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         }
         const BOOL geometryExperiment=[plan[@"dualDeckGeometryExperiment"]isEqual:@YES]&&
             [plan[@"auditionOnly"]isEqual:@YES]&&[plan[@"styleAudition"]isEqual:@"geometry-linear-8s"];
-        const BOOL safe=authoritativeCurrent &&
-            (!_autoDraining||(_autoDrainRecommendationScope&&
-                [self drainQueueAllowsRecommendation:searchQueueProof snapshot:fresh now:_clock()])) &&
-            [plan[@"pairOccurrence"] isEqual:occurrence] &&
-            ([plan[@"djMixCandidate"] isEqual:@YES]||geometryExperiment) &&
-            !authoritativeCurrent[SGRecipeKey] && !nativeQueueNext[@"metadata"][SGRecipeKey] &&
-            !_ownedRecipe && !_metadataToken && !_outgoingModeToken && !_outgoingRecipeToken &&
-            !_modeOperation && !_recipeCleanupOperation &&
-            [plan[@"startAms"] doubleValue]/1000. > [fresh[@"position"] doubleValue]+12;
-        if (!safe) {
+        const double lead = [plan[@"startAms"] doubleValue]/1000. - [fresh[@"position"] doubleValue];
+        NSString *blocked = nil;
+        if (lead <= 12 || !isfinite(lead)) blocked = @"insufficient-cue-lead";
+        else if (![plan[@"pairOccurrence"] isEqual:occurrence]) blocked = @"pair-changed";
+        else if (!([plan[@"djMixCandidate"] isEqual:@YES] || geometryExperiment)) blocked = @"candidate-not-mixable";
+        else if (authoritativeCurrent[SGRecipeKey] || nativeQueueNext[@"metadata"][SGRecipeKey]) blocked = @"existing-recipe";
+        else if (_ownedRecipe || _metadataToken || _outgoingModeToken || _outgoingRecipeToken ||
+                 _modeOperation || _recipeCleanupOperation) blocked = @"prior-operation-pending";
+        else if (_autoDraining && !(_autoDrainRecommendationScope &&
+                 [self drainQueueAllowsRecommendation:searchQueueProof snapshot:fresh now:_clock()])) blocked = @"drain-queue-not-confirmed";
+        else if (!authoritativeCurrent) blocked = @"current-track-metadata-unavailable";
+        if (blocked && previousStyle) { _pending=NO; return; }
+        if (blocked) {
+            NSString *reason = [NSString stringWithFormat:@"%@ (cue lead %.2fs)", blocked, lead];
+            SGRecordMixEvent(fresh,@"publication",@"not-admitted",reason,plan);
+            if (([blocked isEqual:@"current-track-metadata-unavailable"] || [blocked isEqual:@"prior-operation-pending"]) &&
+                lead > 15 && _autoplayPreAdmissionRetries < 3) {
+                ++_autoplayPreAdmissionRetries;
+                __weak typeof(self) weakSelf = self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    typeof(self) owner = weakSelf;
+                    if (owner && owner->_pending && owner->_generation == generation)
+                        [owner publish:plan pair:pair generation:generation];
+                });
+                return;
+            }
             [self cancelWork];
             _suppressedPair=pair;
-            _autoplayNativeReceipt=@{@"state":@"not-admitted",@"occurrence":occurrence
-#if SG_DRIVER
-                ,@"admissionEvidence":@{@"authoritativeCurrent":@(authoritativeCurrent != nil),
-                    @"draining":@(_autoDraining),@"recommendationDrainScope":@(_autoDrainRecommendationScope != nil),
-                    @"exactPlanOccurrence":@([plan[@"pairOccurrence"] isEqual:occurrence]),
-                    @"djCandidate":@([plan[@"djMixCandidate"] isEqual:@YES]),@"geometryTrial":@(geometryExperiment),
-                    @"currentRecipePresent":@(authoritativeCurrent[SGRecipeKey] != nil),
-                    @"nextRecipePresent":@(nativeQueueNext[@"metadata"][SGRecipeKey] != nil),
-                    @"ownedRecipeOrOperation":@(_ownedRecipe || _metadataToken || _outgoingModeToken ||
-                        _outgoingRecipeToken || _modeOperation || _recipeCleanupOperation),
-                    @"leadSeconds":@([plan[@"startAms"] doubleValue]/1000. - [fresh[@"position"] doubleValue])}
-#endif
-            };
-            SGRecordMixEvent(fresh,@"publication",@"not-admitted",@"recommendation-handoff-preconditions",plan);
+            _autoplayNativeReceipt=@{@"state":@"not-admitted",@"occurrence":occurrence,@"reason":blocked};
             [self note:@"native-fallback" detail:@"Recommendation pair did not admit native handoff"];
             return;
         }
@@ -3089,6 +3569,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             @"nativeRecipeTimingPolicy":plan[@"nativeRecipeTimingPolicy"]?:@"",
             @"playbackPresentationDurationSeconds":fresh[@"duration"]?:NSNull.null,
             @"deadline":@(_clock()+2)};
+        if (previousStyle) {
+            NSMutableDictionary *change=[candidate mutableCopy];
+            change[@"priorStyleCue"]=previousStyle[@"startAms"];
+            change[@"priorStyleDuration"]=previousStyle[@"durationMs"];
+            change[@"priorStyleFields"]=previousStyle[@"reply"][@"outgoingTrackInfo"][@"expectedOutgoingFields"];
+            if (![change[@"priorStyleFields"] count]) { _pending=NO; return; }
+            candidate=[change copy];
+        }
         if (admission[@"recommendationSeedTrack"]) {
             NSMutableDictionary *bound=[candidate mutableCopy];
             bound[@"recommendationSeedTrack"]=admission[@"recommendationSeedTrack"];candidate=[bound copy];
@@ -3120,8 +3608,11 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
 #endif
         _deadline=_clock()+12;
         double submissionAt=_clock();
+        NSUInteger clockEpoch=_sourceClock.epoch;
+        BOOL clockRecommendation=[admission[@"providerPolicy"] isEqual:@"same-provider-autoplay-prefix-v1"] ||
+            [admission[@"providerPolicy"] isEqual:@"track-seed-autoplay-next-zero-v1"];
         NSDictionary *submissionQueueEvidence=SGAutoplayOrderedEvidenceStamp(fresh,submissionAt);
-        _autoplayNativeReceipt=@{@"state":@"submitting",@"occurrence":occurrence,
+        if (!previousStyle) _autoplayNativeReceipt=@{@"state":@"submitting",@"occurrence":occurrence,
             @"submittedAt":@(submissionAt),@"submissionQueueEvidence":submissionQueueEvidence,
             @"recipe":plan[@"recipe"]?:NSNull.null,@"recipeSHA256":plan[@"recipeSHA256"]?:NSNull.null};
         [self note:@"publishing-autoplay" detail:@"Submitting the bound native recommendation transition"];
@@ -3133,6 +3624,11 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             if (!SGSamePair(latest,pair) ||
                 ![occurrence isEqual:SGPlanOccurrence(latest,latest[@"uri"],latest[@"uid"],latest[@"nextURI"],latest[@"nextUID"])]) {
                 [self cancelWork];return;
+            }
+            if (previousStyle && [reply[@"priorStyleIntact"] boolValue]) {
+                self->_pending=NO;
+                SGRecordMixEvent(latest,@"styleChange",@"kept",reply[@"reason"],plan);
+                return;
             }
             BOOL waitingForFade=[reply[@"reason"]isEqual:@"autoplay-incoming-baseline-pending"];
             if((waitingForFade||[reply[@"reason"]isEqual:@"autoplay-handoff-already-in-flight"])&&
@@ -3252,17 +3748,19 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                 [reply[@"outgoingRetention"][@"retained"] isEqual:@YES];
             self->_pending=NO;
             self->_suppressedPair=pair;
+            if (previousStyle) SGRecordMixEvent(latest,@"styleChange",accepted?@"accepted":@"unverified",reply[@"reason"],plan);
             self->_autoplayNativeReceipt=@{@"state":accepted?@"applied":unknown?@"unknown":@"refused",
                 @"occurrence":occurrence,@"technique":nativeTechnique?:@"",
                 @"localEchoRequested":@(requestLocalEcho),@"localEchoArmed":@NO,
                 @"recipeSHA256":plan[@"recipeSHA256"]?:NSNull.null,
                 @"effectVariant":nativeVariant?:NSNull.null,
-                @"tempoBridge":plan[@"tempoBridge"] ?: @{}, @"nativeRateA":plan[@"speedA"] ?: @1,
+                @"dj":plan[@"dj"] ?: @{}, @"mixBeatSeconds":plan[@"mixBeatSeconds"] ?: @0, @"transitionStyle":plan[@"transitionStyle"] ?: @"Automatic", @"tempoBridge":plan[@"tempoBridge"] ?: @{}, @"nativeRateA":plan[@"speedA"] ?: @1,
                 @"nativeRateB":plan[@"speedB"] ?: @1, @"isBeatmatched":plan[@"isBeatmatched"] ?: @NO,
                 @"styleAudition":plan[@"styleAudition"]?:NSNull.null,
                 @"secondaryArrangement":plan[@"secondaryArrangement"]?:NSNull.null,
                 @"playbackPresentationDurationSeconds": plan[@"presentationDurationSeconds"] ?: NSNull.null,
                 @"outgoingSourceSeconds":plan[@"outgoingSourceSeconds"] ?: NSNull.null,
+                @"incomingSourceSeconds":plan[@"incomingSourceSeconds"] ?: NSNull.null,
                 @"durationBars":plan[@"durationBars"]?:NSNull.null,
                 @"nativeResponseSHA256":plan[@"nativeResponseSHA256"]?:NSNull.null,
                 @"expectedNativeResponseSHA256":plan[@"expectedNativeResponseSHA256"]?:NSNull.null,
@@ -3270,6 +3768,18 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                 @"audibleTechniqueClaim":plan[@"audibleTechniqueClaim"]?:@NO,
                 @"startAms":plan[@"startAms"],@"startBms":plan[@"startBms"],@"durationMs":plan[@"durationMs"],
                 @"incomingEndSourceSeconds":plan[@"incomingEndSourceSeconds"]?:NSNull.null,@"reply":reply?:@{}};
+            self->_sourceClock.pending=nil;
+            if (accepted && ![plan[@"auditionOnly"] boolValue] && [plan[@"outgoingSourceSeconds"] isKindOfClass:NSNumber.class]) {
+                NSDictionary *after=reply[@"outgoingTrackInfo"][@"after"];
+                if ([after isKindOfClass:NSDictionary.class] &&
+                    [after[@"outStartMs"] isEqual:plan[@"startAms"]] && [after[@"outDurationMs"] isEqual:plan[@"durationMs"]]) {
+                    self->_renderSourceWindow=SGDJRememberSourceWindow(self->_renderSourceWindow,SGOccurrence(latest),
+                        [plan[@"startAms"] doubleValue],[plan[@"durationMs"] doubleValue],[plan[@"outgoingSourceSeconds"] doubleValue]);
+                    if (clockEpoch==self->_sourceClock.epoch)
+                        SGDJArmSourceClock(&self->_sourceClock,self->_autoplayNativeReceipt,plannedEnvelope,
+                            latest,self->_clock(),clockRecommendation);
+                }
+            }
             if(accepted && [reply[@"outgoingRetention"][@"retentionMode"] isEqual:@"exact-timing-without-native-echo"]){
                 NSMutableDictionary *local=[plan mutableCopy];
                 local[@"localEchoSubstitution"]=@YES;
@@ -3291,15 +3801,37 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     if(_autoDraining){[self cancelWork];return;}
     BOOL firstPairStaged=[self firstPairCanStagePlan:plan snapshot:fresh now:_clock()];
     if (SGStagedPublication(fresh)) {
-        // Verified ordinary-fallback start is supplied by the explicit experiment,
-        // from native settings readback and the original duration, never blendSeconds.
-        id raw=fresh[@"diagnosticVerifiedFallbackStart"];
+        // Bound both operations by the earlier of the native cue and the
+        // ordinary fade derived from the player's actual crossfade settings.
+        id raw=fresh[@"searchFallbackStart"] ?: fresh[@"diagnosticVerifiedFallbackStart"];
         double fallback=[raw isKindOfClass:NSNumber.class]?[raw doubleValue]:NAN;
+        // Search fade comes from the presentation clock. Preserve its fade length
+        // against the earlier source end when the two durations disagree.
+        if (fresh[@"searchFallbackStart"] && isfinite(presentationDuration) &&
+            presentationDuration>0 && isfinite(fallback) && fallback>0 && fallback<=presentationDuration &&
+            isfinite(outgoingDuration) && outgoingDuration>0) {
+            fallback=fmin(presentationDuration,outgoingDuration)-(presentationDuration-fallback);
+        }
         double cutoff=fmin([plan[@"startAms"] doubleValue]/1000,fallback)-2;
-        if(!isfinite(fallback)||fallback<=0||fallback>outgoingDuration||
-           !isfinite(cutoff)||cutoff-[fresh[@"position"] doubleValue]<16||
-           SGCanonicalWriteBlock(fresh,fresh[@"nextURI"],fresh[@"nextUID"],_clock())) {
-            [self cancelWork];[self note:@"fallback" detail:@"Staged diagnostic needs fresh canonical B and a verified early activation window"];return;
+        if (!isfinite(fallback) || fallback<=0 || fallback>outgoingDuration ||
+            !isfinite(cutoff) || cutoff-[fresh[@"position"] doubleValue]<16) {
+            [self cancelWork];
+            if (fresh[@"searchFallbackStart"]) {
+                _suppressedPair=SGPair(fresh);
+                BOOL leadOnly = isfinite(fallback) && fallback>0 && fallback<=outgoingDuration && isfinite(cutoff);
+                _suppressedForInsufficientLead = leadOnly;
+                _suppressedLeadCutoff = leadOnly ? cutoff : 0;
+            }
+            [self note:@"fallback" detail:[NSString stringWithFormat:@"Staged transition blocked: %@ cue=%.3f pos=%.3f fadeStart=%.3f source=%.3f player=%.3f lead=%.3f",
+                (!isfinite(fallback)||fallback<=0||fallback>outgoingDuration) ? @"invalid fade bound" : @"insufficient lead",
+                [plan[@"startAms"] doubleValue]/1000,[fresh[@"position"] doubleValue],fallback,outgoingDuration,presentationDuration,cutoff-[fresh[@"position"] doubleValue]]];
+            return;
+        }
+        if (SGCanonicalWriteBlock(fresh,fresh[@"nextURI"],fresh[@"nextUID"],_clock())) {
+            [self cancelWork];
+            _retryAt=_clock()+1;
+            [self note:@"waiting-incoming" detail:@"Waiting for a fresh next track before publication"];
+            return;
         }
         _stagedWaitingIncoming=YES;
         _stagedCutoff=cutoff; // immutable for this publication; native duration may change afterward
@@ -3343,6 +3875,10 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     }
     NSDictionary *prepared=[self prepareMetadata:metadata snapshot:fresh uri:fresh[@"uri"] uid:fresh[@"uid"] kind:@"recipe" error:&error];
     NSData *request = prepared ? SGAutoDJContextTrackUpdateRequest(fresh[@"sessionID"], fresh[@"uri"], fresh[@"uid"], prepared, &error) : nil;
+    if (request && fresh[@"searchFallbackStart"] && self.encodeSearchUpdate) {
+        request=self.encodeSearchUpdate(request,fresh,prepared);
+        if (!request) error=@"Native player could not verify the Search track update";
+    }
 #if SG_DRIVER
     if(request&&selector){
         NSDictionary *latest=_snapshot();
@@ -3375,6 +3911,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     }
     _publicationValues=@{SGRecipeKey:current[SGRecipeKey] ?: NSNull.null, SGModeKey:current[SGModeKey] ?: NSNull.null};
     _plan = plan; _pending = YES; _deadline = _clock() + 8;
+    if (self.observeSelection) self.observeSelection(plan);
 #if SG_DRIVER
     _diagnosticRecipeComparison=@{@"state":@"submitted",@"configuration":selector?:@{},
         @"pairOccurrence":plan[@"pairOccurrence"]?:@{},@"recipeSHA256":plan[@"recipeSHA256"]?:NSNull.null,
@@ -3384,6 +3921,10 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     NSString *previousRecipe = _ownedRecipe;
     _ownedRecipe = plan[@"recipe"]; _acknowledged = _observed = NO;
     _ownedObserved = _restoreNeeded = _restoreAcknowledged = _ownedModeConsumed = NO;
+    _finalReadRequested = _stagedRebindAttempted = _stagedRebindPending = NO;
+    _stagedPostAckEmptyReads = _stagedLastEmptyGen = 0;
+    NSDictionary *preWriteWitness = [fresh[@"orderedQueueWitness"] isKindOfClass:NSDictionary.class] ? fresh[@"orderedQueueWitness"] : nil;
+    _outgoingAckGeneration = [preWriteWitness[@"acceptedGeneration"] unsignedIntegerValue];
     [self note:@"submitting" detail:@"Sending the selected two-track recipe to Spotify"];
     __weak typeof(self) weak = self;
 #if SG_DRIVER
@@ -3395,28 +3936,36 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         contextPublication=SGDiagnosticContextTrackRecipeEvidence(publicationOccurrence,
             plan[@"recipe"],plan[@"recipeSHA256"],request);
 #endif
-    id<SGAutoDJNativeLifetime> submittedLifetime = [self callPlayerMethod:@"UpdateContextTrack" payload:request response:^(NSData *data) {
+    void (^handlePublication)(NSData *)=^(NSData *data) {
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weak;
             if (!self || generation != self->_generation || requestID != self->_requestID ||
-                !self->_pending || self->_responseReceived || ![data isKindOfClass:NSData.class]) return;
+                !self->_pending || self->_responseReceived) return;
             if (self->_clock() >= self->_deadline) { [self tick]; return; }
             self->_responseReceived = YES;
             self->_lifetime = nil;
-            NSString *failure;
-            if (!SGAutoDJContextUpdateSucceeded(data, &failure)) {
-                self->_pending=NO;
+            NSString *failure = nil;
+            BOOL ok = [data isKindOfClass:NSData.class] && SGAutoDJContextUpdateSucceeded(data, &failure);
+            if (!ok) {
+                if (![data isKindOfClass:NSData.class]) failure = @"Search track update was skipped or received no transport reply";
+                self->_pending = NO;
+                self->_stagedWaitingIncoming = NO;
+                self->_stagedCutoff = 0;
                 if(self->_outgoingModeToken)[self->_modes completeOperationID:self->_outgoingModeToken outcome:SGAutoDJModeLeaseRejected];
                 if(self->_outgoingRecipeToken)[self->_recipes completeOperationID:self->_outgoingRecipeToken outcome:SGAutoDJRecipeLeaseRejected];
                 self->_outgoingRecipeToken=nil;
                 self->_outgoingModeToken=nil;
                 self->_ownedRecipe = previousRecipe;
                 if (!previousRecipe) [self clearOwnership];
-                self->_retryAt = self->_clock() + 10;
+                self->_retryAt = self->_clock() + ([data isKindOfClass:NSData.class] ? 10 : 1);
                 SGRecordMixEvent(fresh,@"publication",@"rejected",failure,plan);
                 [self note:@"fallback" detail:failure];
                 return;
             }
+            NSDictionary *preAckSnapshot = self->_snapshot();
+            NSDictionary *preAckWitness = [preAckSnapshot[@"orderedQueueWitness"] isKindOfClass:NSDictionary.class] ? preAckSnapshot[@"orderedQueueWitness"] : nil;
+            NSUInteger preAckGen = [preAckWitness[@"acceptedGeneration"] unsignedIntegerValue];
+            if (preAckGen > self->_outgoingAckGeneration) self->_outgoingAckGeneration = preAckGen;
             if (self.invalidateQueueAfterWrite) self.invalidateQueueAfterWrite(NO);
             NSDictionary *now = self->_snapshot();
             if (![self eligible:now] || ![self modeReady:now] || !SGSamePair(now, pair)) { [self invalidate]; return; }
@@ -3435,12 +3984,19 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
 #endif
             if(self->_outgoingModeToken)[self->_modes completeOperationID:self->_outgoingModeToken outcome:SGAutoDJModeLeaseAcknowledged];
             if(self->_outgoingRecipeToken)[self->_recipes completeOperationID:self->_outgoingRecipeToken outcome:SGAutoDJRecipeLeaseAcknowledged];
+            [self rememberBadgeForPlan:plan binding:pair];
             SGRecordMixEvent(now,@"publication",@"recipe-acknowledged",nil,plan);
             self->_acknowledged = YES; ++self->_commits;
             [self reconcileOwnership:now];
             [self note:@"awaiting-state" detail:@"Spotify acknowledged the recipe; waiting for the outgoing track's metadata echo"];
         });
-    }];
+    };
+    id clientLifetime=nil;
+    BOOL submittedDirectly=fresh[@"searchFallbackStart"] && self.submitSearchUpdate &&
+        self.submitSearchUpdate(request,handlePublication,&clientLifetime);
+    id<SGAutoDJNativeLifetime> submittedLifetime=clientLifetime;
+    if (!submittedDirectly)
+        submittedLifetime=[self callPlayerMethod:@"UpdateContextTrack" payload:request response:handlePublication];
 #if SG_DRIVER
     if(submittedLifetime&&contextPublication){
         NSMutableDictionary *evidence=[contextPublication mutableCopy];
@@ -4229,6 +4785,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                 if(result){NSMutableDictionary *bound=[result mutableCopy];
                     bound[@"pairOccurrence"]=SGPlanOccurrence(s,uris[0],action[@"outgoingIdentity"][1],uris[1],action[@"incomingIdentity"][1]);
                     bound[@"sourceDurationsMs"]=[b copy];
+                    bound[@"outgoingSourceSeconds"]=@([b[uris[0]] doubleValue]/1000.0);
 #if SG_DRIVER
                     bound[@"diagnosticSelectorConfiguration"]=SGDiagnosticRecipeConfiguration(s);
 #endif
@@ -4342,6 +4899,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
         NSDictionary*adopt=[_futurePair adoptPromotionWithSupervisor:supervisor now:now];
         if(adopt){
             _futureExclusive=NO;_plan=adopt[@"plan"];_pair=SGPair(s);_ownedOccurrence=SGOccurrence(s);_ownedRecipe=_plan[@"recipe"];
+            [self rememberBadgeForPlan:_plan binding:_pair];
             id priorRecipe=[_recipes priorRecipeForOwnedTrack:SGLeaseTrack(s,NO)],priorMode=[_modes priorModeForOwnedTrack:SGLeaseTrack(s,NO)];
             _priorValues=@{SGRecipeKey:priorRecipe?:NSNull.null,SGModeKey:priorMode?:s[@"metadata"][SGModeKey]?:NSNull.null};
             _acknowledged=YES;_ownedObserved=_observed=NO;_restoreNeeded=NO;[self note:@"awaiting-state" detail:@"Future recipe adopted on actual B promotion; waiting for real current state"];return YES;
@@ -4433,7 +4991,14 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
 }
 #endif
 
-- (BOOL)automaticWanted:(NSDictionary *)s {return [s[@"automaticFuturePairScheduling"]isEqual:@YES];}
+- (BOOL)automaticWanted:(NSDictionary *)s {
+    // A manual edge excludes speculative B/C writes. It still needs the
+    // current A/B refresh, or the player can acknowledge a 20 s recipe
+    // while its renderer retains the original five-second fade.
+    return [s[@"automaticFuturePairScheduling"] isEqual:@YES] ||
+        (_currentRecipeRefreshSubmitter && [s[@"currentPairOnly"] isEqual:@YES] &&
+         [s[@"manualPairOnly"] isEqual:@YES] && [s[@"enabled"] isEqual:@YES]);
+}
 - (void)stageLiveOutgoingEchoForPlan:(NSDictionary *)plan analyzedSnapshot:(NSDictionary *)analyzedSnapshot {
     NSAssert(NSThread.isMainThread,@"Main only");
 #if SG_DRIVER
@@ -5257,6 +5822,136 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     }}
     _autoCandidateID=nil;_autoPending=NO;_futureExclusive=NO;_futureCleaning=NO;_autoQueue=nil;_autoDetail=reason?:@"Future candidate failed";_autoRetryAt=_clock()+10;
 }
+// Re-score the actual A/B menu away from the main thread. A changed preference
+// can supersede a pending ranking but never a write already sent to the player.
+- (void)replanReadyPair:(NSDictionary *)ready style:(NSString *)style
+    stillReady:(BOOL (^)(void))stillReady report:(void (^)(NSString *, NSString *))reply {
+    // Only a cue which we actually submit can produce a new recipe receipt.
+    void (^report)(NSString *)=^(NSString *message){ reply(message,nil); };
+    NSUInteger serial=++_styleSerial;
+    NSDictionary *s=_snapshot();
+    if (!stillReady() || !SGDJCanReplaceCurrent(ready,s,0)) { report(@"next transition"); return; }
+    double pos=[s[@"position"] doubleValue];
+    double remaining=[ready[@"durationMs"] doubleValue]/1000./MAX(.01,[ready[@"nativeRateA"] doubleValue]);
+    double beat=SGDJAccentPeriod(ready);
+    BOOL tailEdit=[s[@"currentPairOnly"] boolValue] && SGDJTailEdit(ready,style);
+    if (!tailEdit && [style isEqual:@"Long Blend"] && SGDJAlreadyLongBlend(ready)) {
+        report(@"current · long blend ready"); return;
+    }
+    if (!tailEdit && SGDJFitsAccent(SGDJKind(style),beat,remaining)) {
+        report(SGDJTimedManual(SGDJKind(style),beat,remaining) ? @"current · timed effect (no beat grid)" : @"current · live effect selected");
+        return;
+    }
+    if (!tailEdit && SGDJPlayableArrangement(ready,@{@"style":style}) &&
+        ([ready[@"transitionStyle"] isEqual:style] || ![style isEqual:@"Extended Mashup"]) &&
+        (![style isEqual:@"Vocal Handoff"] ||
+         ([ready[@"transitionStyle"] isEqual:style] && [ready[@"dj"][@"vocalRelay"] boolValue]))) {
+        report(@"current · live stereo arrangement");
+        return;
+    }
+    NSDictionary *occurrence=SGPlanOccurrence(s,s[@"uri"],s[@"uid"],s[@"nextURI"],s[@"nextUID"]);
+    NSData *menu=[_styleOccurrence isEqual:occurrence] ? _styleMenu : nil;
+    BOOL fromPlayer=[ready[@"playerMenu"] boolValue];
+    if (fromPlayer) {
+        @synchronized(NSProcessInfo.class) {
+            NSDictionary *m=nativeMenuSelectedOccurrence;
+            menu=[m[@"identity"] isEqual:nativeMenuIdentity(s)] && [m[@"sessionID"] isEqual:s[@"sessionID"]] &&
+                [m[@"contextURI"] isEqual:s[@"contextURI"]] && [m[@"revision"] isEqual:s[@"controlRevision"]] &&
+                [m[@"plan"][@"recipeSHA256"] isEqual:ready[@"recipeIdentity"]] ? m[@"plan"][@"styleMenu"] : nil;
+        }
+    }
+    double a=0,b=0;
+    if (!menu.length || !SGPlanDurations(s,_clock(),&a,&b)) {
+        report(@"current menu unavailable · this song only"); return;
+    }
+    if (_pending || _restoring || _restoreNeeded || _autoActive || _autoDraining || _futureExclusive ||
+        _modeOperation || _recipeCleanupOperation || _metadataToken || _firstRefreshPending ||
+        _liveOutgoingEchoBinding || ![self eligible:s] || ![self modeReady:s]) {
+        report(@"player busy · this song only"); return;
+    }
+    BOOL native=[_autoplayNativeReceipt[@"state"] isEqual:@"applied"] &&
+        [_autoplayNativeReceipt[@"occurrence"] isEqual:occurrence] &&
+        [_autoplayNativeReceipt[@"recipeSHA256"] isEqual:ready[@"recipeIdentity"]];
+    BOOL owned=_ownedRecipe && [_plan[@"recipe"] isEqual:_ownedRecipe] &&
+        [_ownedOccurrence isEqual:SGOccurrence(s)] && _ownedObserved && _acknowledged && _observed;
+    if (!native && !owned && !fromPlayer) { report(@"player controls this transition"); return; }
+    double lead=(native || fromPlayer) ? 12. : 18.;
+    if (!SGDJCanReplaceCurrent(ready,s,lead)) { report(@"too close to cue · this song only"); return; }
+    double shown=[s[@"duration"] doubleValue], bound=shown>0 ? MIN(shown,a) : a;
+    BOOL preferLong=SGAutoDJPrefersLongOverlap();
+    BOOL canArrange=[s[@"currentPairOnly"] boolValue] && !fromPlayer && shown>0;
+    NSDictionary *promotion=canArrange ? SGActivePromotionEnvelope(s,_clock(),a,b) : nil;
+    double sourceLimit=SGDJBoundSourceWindow(_renderSourceWindow,SGOccurrence(s),a,SGPerformanceLimit(promotion,a,bound));
+    double earlierSeconds=native && canArrange ? SGDJSourceClockProjection(&_sourceClock,s,a) : 0.;
+    if (earlierSeconds && !SGHasExactAutoplayRecommendationPair(s,_clock())) earlierSeconds=0.;
+    report(@"checking current pair");
+    __weak typeof(self) weak=self;
+    SGRankMusicalEvidence(^dispatch_block_t {
+        NSDictionary *choice=canArrange ? SGAutoDJPerformancePlanForSourceClock(menu,s[@"uri"],s[@"nextURI"],
+            a,b,sourceLimit,pos,preferLong,promotion[@"preparedEntryMs"],earlierSeconds) : nil;
+        if (![choice[@"matchedPreference"] isEqual:style])
+            choice=SGAutoDJSpotifyMenuPlan(menu,s[@"uri"],s[@"nextURI"],bound,b,pos,preferLong);
+        if (!choice && [s[@"manualPairOnly"] boolValue])
+            choice=SGAutoDJQueuedMenuPlan(menu,s[@"uri"],s[@"nextURI"],bound,b,pos);
+        return [^{
+            typeof(self) self=weak;
+            if (!self || serial!=self->_styleSerial || ![style isEqual:SGDJProfile()[@"style"]]) return;
+            if (!stillReady()) { report(@"transition changed"); return; }
+            if (![choice[@"matchedPreference"] isEqual:style]) { report(@"no compatible cue · current mix kept"); return; }
+            if (tailEdit && !SGDJTailEditMatches(ready,style,choice)) { report(@"phrase changed · current mix kept"); return; }
+            if ([choice[@"recipeSHA256"] isEqual:ready[@"recipeIdentity"]]) { report(@"current cue already fits"); return; }
+            NSDictionary *fresh=self->_snapshot();
+            double aa=0,bb=0;
+            if (self->_pending || self->_restoring || self->_restoreNeeded || self->_autoActive || self->_autoDraining ||
+                self->_futureExclusive || self->_modeOperation || self->_recipeCleanupOperation || self->_metadataToken ||
+                self->_firstRefreshPending || self->_liveOutgoingEchoBinding ||
+                !SGDJCanReplaceCurrent(ready,fresh,lead) || ![self eligible:fresh] || ![self modeReady:fresh] ||
+                !SGPlanDurations(fresh,self->_clock(),&aa,&bb) || fabs(a-aa)>.001 || fabs(b-bb)>.001 ||
+                fabs(shown-[fresh[@"duration"] doubleValue])>.25 ||
+                [choice[@"startAms"] doubleValue]/1000.-[fresh[@"position"] doubleValue]<=lead ||
+                ![[self playerMixReadyPair][@"recipeIdentity"] isEqual:ready[@"recipeIdentity"]]) {
+                report(@"current cue locked · this song only"); return;
+            }
+            NSMutableDictionary *updated=[choice mutableCopy];
+            updated[@"pairOccurrence"]=occurrence;
+            updated[@"presentationDurationSeconds"]=@(shown);
+            if (promotion && [choice[@"nativeRecipeTimingPolicy"] hasPrefix:@"phrase-"])
+                updated[@"activePromotionEnvelope"]=promotion;
+            updated[@"outgoingSourceSeconds"]=@(aa);updated[@"incomingSourceSeconds"]=@(bb);
+            if (SGNeedsPairBounds(fresh)) {
+                NSDictionary *proof=SGVerifiedNativeSourceBounds(fresh,self->_clock());
+                if (!proof[@"token"]) { report(@"timing unavailable"); return; }
+                updated[@"sourceDurationToken"]=proof[@"token"];
+                updated[@"sourceDurationProof"]=proof[@"proof"];
+            }
+            if (native || fromPlayer || [fresh[@"manualPairOnly"] boolValue]) updated[@"requiresRecommendationQueueProof"]=@YES;
+            if ([fresh[@"manualPairOnly"] boolValue]) updated[@"manualPairBound"]=@YES;
+            if (native || fromPlayer) {
+                NSDictionary *admission=SGAutoDJOrderedCurrentPairAdmission(fresh[@"orderedQueueWitness"],fresh,self->_clock());
+                if (!self->_autoplayRecipeSubmitter || !SGRecommendationPublicationAdmitted(admission) ||
+                    !SGNativeRecommendationContextReady(fresh) ||
+                    ![SGFreshOrderedNextRow(fresh,self->_clock())[@"provider"] isEqual:@"autoplay"]) {
+                    report(@"queue changed · current mix kept"); return;
+                }
+                // A menu response can be consumed only once. Use the normal
+                // verified publisher when available, never replay its callback.
+                if (native) updated[@"replaceStyleReceipt"]=ready[@"recipeIdentity"];
+                else if (self->_suppressedPair || self->_ownedRecipe) {
+                    report(@"player controls this transition"); return;
+                }
+            }
+            if (![SGPair(fresh) isEqual:self->_pair] && !fromPlayer) {
+                report(@"pair changed · this song only"); return;
+            }
+            NSString *expected=SGText(updated[@"recipeSHA256"]);
+            if (!expected.length) { report(@"missing cue identity"); return; }
+            self->_deadline=self->_clock()+8; self->_pending=YES;
+            reply(@"submitting new cue",expected);
+            [self publish:[updated copy] pair:SGPair(fresh) generation:self->_generation];
+        } copy];
+    },nil);
+}
+
 - (void)replanFuturePairForStyleChange {
     // The middle track can still carry the playing pair's lease.
     if (!_autoActive || _autoDraining || _autoFault || _futureCleaning || !_futureExclusive || !_futurePair) return;
@@ -5445,6 +6140,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             BOOL bound=[self eligible:fresh]&&[self modeReady:fresh]&&[bindingCheck[@"valid"]isEqual:@YES];
             NSString *why=nil;SGAutoDJMixabilityReadiness readiness=stable?SGAutoDJMixabilityFetchReadiness(stable,uris,&why):SGAutoDJMixabilityMalformed;
             if(!bound||readiness!=SGAutoDJMixabilityReady){
+                SGRecordMixEvent(s,@"analysis",@"metadata-read-rejected",!bound?(bindingCheck[@"reason"]?:@"read-only-binding-failed"):(why?:@"mixability-unavailable"),nil);
                 self->_liveEchoAnalysisPending=NO;
                 if(!bound){self->_liveEchoAnalysisStatus=@{@"state":@"rejected",@"reason":bindingCheck[@"reason"]?:@"read-only-binding-failed",
                     @"pairOccurrence":identity,@"bindingCheck":bindingCheck};
@@ -5452,7 +6148,10 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                        [bindingCheck[@"reason"]isEqual:@"source-duration-milliseconds-changed"]||
                        [bindingCheck[@"reason"]isEqual:@"ordered-next-proof-changed"])
                         [self scheduleLiveEchoReadRetryForPair:pair occurrence:identity failureCheck:bindingCheck];
-                }else self->_liveEchoAnalysisStatus=@{@"state":@"rejected",@"reason":why?:@"mixability-unavailable",@"pairOccurrence":identity};
+                }else {
+                    self->_liveEchoAnalysisStatus=@{@"state":@"rejected",@"reason":why?:@"mixability-unavailable",@"pairOccurrence":identity};
+                    if(!stable)[self scheduleLiveEchoReadRetryForPair:pair occurrence:identity failureCheck:self->_liveEchoAnalysisStatus];
+                }
                 return;
             }
             NSString *requestError=nil;NSData *request=SGAutoDJComputedTransitionsRequest(fresh[@"uri"],fresh[@"nextURI"],1,1,&requestError);
@@ -5470,7 +6169,8 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                     if(!stillBound){owner->_liveEchoAnalysisPending=NO;
                         owner->_liveEchoAnalysisStatus=@{@"state":@"rejected",@"reason":response?(latestCheck[@"reason"]?:@"read-only-binding-failed"):@"native-response-unavailable",
                             @"pairOccurrence":identity,@"bindingCheck":latestCheck};
-                        if(response&&([latestCheck[@"reason"]isEqual:@"fresh-source-bounds-unavailable-or-unbound"]||
+                        SGRecordMixEvent(s,@"analysis",@"native-read-rejected",owner->_liveEchoAnalysisStatus[@"reason"],nil);
+                        if(!response||([latestCheck[@"reason"]isEqual:@"fresh-source-bounds-unavailable-or-unbound"]||
                            [latestCheck[@"reason"]isEqual:@"source-duration-milliseconds-changed"]||
                            [latestCheck[@"reason"]isEqual:@"ordered-next-proof-changed"]))
                             [owner scheduleLiveEchoReadRetryForPair:pair occurrence:identity failureCheck:latestCheck];
@@ -5494,6 +6194,7 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
                             NSDictionary *finalCheck=SGLiveEchoReadOnlyBindingCheck(after,pair,identity,outgoing,incoming,token,afterNow);
                             NSDictionary *afterBounds=SGVerifiedNativeSourceBounds(after,afterNow);
                             BOOL finalBound=[final eligible:after]&&[final modeReady:after]&&[finalCheck[@"valid"]isEqual:@YES];
+                            SGRecordMixEvent(s,@"analysis",!finalBound?@"binding-rejected":fallback?@"plan-decoded":@"plan-rejected",!finalBound?finalCheck[@"reason"]:plannerError,nil);
                             if(!finalBound){final->_liveEchoAnalysisStatus=@{@"state":@"rejected",@"reason":finalCheck[@"reason"]?:@"read-only-binding-failed",
                                 @"pairOccurrence":identity,@"bindingCheck":finalCheck};
                                 if([finalCheck[@"reason"]isEqual:@"fresh-source-bounds-unavailable-or-unbound"]||
@@ -5608,18 +6309,31 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
     if([life respondsToSelector:@selector(cancel)]){
         if([life respondsToSelector:@selector(acquire)])[life acquire];[life cancel];
     }
-    _liveEchoAnalysisStatus=@{@"state":[reason isEqual:@"native-analysis-timeout"]?@"timed-out":@"cancelled",
-        @"reason":reason?:@"cancelled",@"pairOccurrence":_liveEchoAnalysisStatus[@"pairOccurrence"]?:@[]};
+    NSDictionary *occurrence=_liveEchoAnalysisStatus[@"pairOccurrence"];
+    BOOL timedOut=[reason isEqual:@"native-analysis-timeout"];
+    NSDictionary *eventPair=@{@"uri":occurrence[@"outgoingURI"]?:@"",@"nextURI":occurrence[@"incomingURI"]?:@"",
+        @"uid":occurrence[@"outgoingUID"]?:@"",@"nextUID":occurrence[@"incomingUID"]?:@"",
+        @"playbackID":occurrence[@"playbackID"]?:@"",@"controlRevision":occurrence[@"controlRevision"]?:@0};
+    SGRecordMixEvent(eventPair,@"analysis",timedOut?@"timed-out":@"cancelled",reason,nil);
+    _liveEchoAnalysisStatus=@{@"state":timedOut?@"timed-out":@"cancelled",
+        @"reason":reason?:@"cancelled",@"pairOccurrence":occurrence?:@{}};
+    if(timedOut)[self scheduleLiveEchoReadRetryForPair:_liveEchoAnalysisPair occurrence:occurrence failureCheck:_liveEchoAnalysisStatus];
 }
 - (BOOL)nativeAutoplayPreviousOverlapActive:(NSDictionary *)s {
-    NSDictionary *receipt=_autoplayNativeReceipt,*previous=receipt[@"occurrence"];
-    NSNumber *end=receipt[@"incomingEndSourceSeconds"];
-    if(![receipt[@"state"]isEqual:@"applied"]||![end isKindOfClass:NSNumber.class]||
-       ![previous[@"sessionID"]isEqual:s[@"sessionID"]]||![previous[@"contextURI"]isEqual:s[@"contextURI"]]||
-       ![previous[@"controlRevision"]isEqual:s[@"controlRevision"]]||[previous[@"playbackID"]isEqual:s[@"playbackID"]]||
-       ![previous[@"incomingUID"]isEqual:s[@"uid"]]||![previous[@"incomingURI"]isEqual:s[@"uri"]])return NO;
-    const double position=[s[@"position"]doubleValue];
-    return isfinite(position)&&position>=0&&isfinite(end.doubleValue)&&position<end.doubleValue+1;
+    // The last song on a release is prepared through current refresh, not
+    // autoplay. Its verified fade still owns the incoming slot until it ends.
+    // Do not let B -> C replace a running A -> B (or reset B's source clock).
+    for (NSDictionary *receipt in @[_autoplayNativeReceipt ?: @{}, _catalogueIncomingFade ?: @{}]) {
+        NSDictionary *previous=receipt[@"occurrence"];
+        NSNumber *end=receipt[@"incomingEndSourceSeconds"];
+        if (![receipt[@"state"] isEqual:@"applied"] || ![end isKindOfClass:NSNumber.class] ||
+            ![previous[@"sessionID"] isEqual:s[@"sessionID"]] || ![previous[@"contextURI"] isEqual:s[@"contextURI"]] ||
+            ![previous[@"controlRevision"] isEqual:s[@"controlRevision"]] || [previous[@"playbackID"] isEqual:s[@"playbackID"]] ||
+            ![previous[@"incomingUID"] isEqual:s[@"uid"]] || ![previous[@"incomingURI"] isEqual:s[@"uri"]]) continue;
+        const double position=[s[@"position"] doubleValue];
+        if (isfinite(position) && position>=0 && isfinite(end.doubleValue) && position<end.doubleValue+1) return YES;
+    }
+    return NO;
 }
 - (void)automaticPreflight:(NSDictionary *)s now:(double)now {
     BOOL wanted=[self automaticWanted:s];
@@ -5657,7 +6371,12 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             [_firstRefreshBinding[1] isEqual:s[@"uri"]] && [_firstRefreshBinding[2] isEqual:s[@"uid"]];
         // The last track can be many songs beyond the first A/B binding.
         // Its fresh ordered receipt identifies the catalogue boundary directly.
-        if (promotedManual ||
+        BOOL promotedCatalogue=[s[@"currentPairOnly"] isEqual:@YES] &&
+            [admission[@"allowed"] isEqual:@YES] && [admission[@"providerPolicy"] isEqual:@"context-prefix"] &&
+            SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(s[@"contextURI"])) &&
+            [_firstRefreshBinding[1] isEqual:s[@"uri"]] && [_firstRefreshBinding[2] isEqual:s[@"uid"]] &&
+            [self eligible:s] && [self modeReady:s];
+        if (promotedManual || promotedCatalogue ||
             [admission[@"providerPolicy"] isEqual:@"catalogue-autoplay-next-zero-v1"]) {
             [self automaticStopForControl:@"Preparing the promoted track's verified next transition"];
             return;
@@ -5731,14 +6450,16 @@ static void SGRankMusicalEvidence(dispatch_block_t (^rank)(void), BOOL (^needsAn
             // analysis window before the explicit fallback can report why.
             _firstPairDeadline=now+cueLead;_firstPairDeadlineSourceBound=YES;
         }else if(newPair){
-            // The initial current analysis itself is bounded by its native call
-            // deadline; the pair window remains 18s until a verified source cue
-            // replaces it. A missing source proof cannot authorize publication.
-            _firstPairDeadline=bounds&&_pending&&isfinite(_deadline)&&_deadline>now?_deadline:now+18.0;
+            // An exposed B/C pair needs the last five seconds of the early
+            // queue window. Limit only provisional reads, never a verified cue.
+            double budget=futurePairExposed && position<=5.0 ? 10.0-position : 18.0;
+            _firstPairDeadline=bounds&&_pending&&isfinite(_deadline)&&_deadline>now?
+                fmin(_deadline,now+budget):now+budget;
         }else if(boundsArrived&&!_firstPairDeadlineSourceBound){
-            // Missing→arrived bounds are a one-time rebind for this pair. Never
-            // keep extending the wall-clock fallback on repeated polling.
-            _firstPairDeadline=bounds&&_pending&&isfinite(_deadline)&&_deadline>now?_deadline:now+18.0;
+            // A late source proof must not restart the early read budget.
+            double target=bounds&&_pending&&isfinite(_deadline)&&_deadline>now?_deadline:now+18.0;
+            _firstPairDeadline=futurePairExposed && _firstPairDeadline>0?
+                fmin(_firstPairDeadline,target):target;
         }
         BOOL firstReady=_ownedRecipe&&_acknowledged&&_ownedObserved&&[_ownedOccurrence isEqual:SGOccurrence(s)];
         // Once a failed current attempt has settled, use the remaining source
@@ -6475,6 +7196,15 @@ static void SGClearInheritedReplayWireEvidence(void) {
                             self->_firstPairStageFailed=YES;self->_firstPairStaging=NO;self->_firstPairModeReleasePending=NO;
                         }else if(applied&&exact){
                             self->_firstRefreshState=@"native-refresh-completed";
+                            [self rememberBadgeForPlan:immutable[@"plan"] binding:binding];
+                            if (self->_preparedBadge && [self->_preparedBadge[@"recipe"] isEqual:immutable[@"recipe"]]) {
+                                NSMutableDictionary *verified=[self->_preparedBadge mutableCopy];
+                                verified[@"receipt"]=receipt;
+                                verified[@"appliedPlan"]=[immutable[@"plan"] copy];
+                                verified[@"generation"]=@(self->_generation);
+                                verified[@"requestID"]=@(self->_requestID);
+                                self->_preparedBadge=[verified copy];
+                            }
                             if(self->_firstPairStaging){
                                 self->_firstPairIncomingWasAuto=[immutable[@"incomingModeAlreadyAuto"]isEqual:@YES];
                                 self->_firstPairModeReleasePending=YES;self->_firstPairReleaseDeadline=completed+3.0;
@@ -6529,6 +7259,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
             [self refreshEntryConstraintForSnapshot:s];
             SGRecordMixEvent(s,@"publication",@"future-recipe-adopted",nil,promotedPlan);
             _plan=promotedPlan;_pair=SGPair(s);_ownedOccurrence=SGOccurrence(s);_ownedRecipe=_plan[@"recipe"];
+            [self rememberBadgeForPlan:_plan binding:_pair];
             id priorRecipe=[_recipes priorRecipeForOwnedTrack:SGLeaseTrack(s,NO)],priorMode=[_modes priorModeForOwnedTrack:SGLeaseTrack(s,NO)];_priorValues=@{SGRecipeKey:priorRecipe?:NSNull.null,SGModeKey:priorMode?:s[@"metadata"][SGModeKey]?:NSNull.null};
             _acknowledged=YES;_ownedObserved=_observed=NO;_restoreNeeded=NO;_autoCandidateID=nil;_futurePair=nil;_futurePlan=nil;_futureExclusive=NO;_futureCleaning=NO;_autoQueue=nil;
             // The pre-promotion supervisor described A/B. Rebuild it for B/C
@@ -6621,6 +7352,21 @@ static void SGClearInheritedReplayWireEvidence(void) {
     if(_futureCleaning){_futureCleaning=NO;_futureExclusive=NO;_futureCleanup=nil;_autoQueue=nil;}
     if(now<_autoRetryAt||_pending||_restoring)return;
     if([_suppressedPair isEqual:SGPair(s)])return;
+    // Let a manual pair settle, retire and clean up through the same
+    // paths above. Never reserve the next slot on its behalf.
+    if ([s[@"manualPairOnly"] isEqual:@YES] && [s[@"currentPairOnly"] isEqual:@YES] &&
+        !_autoCandidateID && !_futureAction && !_futureCleaning && !_autoPending && !_autoOrphans.count) return;
+    // An outgoing-first current-pair receipt may wait for the player to
+    // materialize B's fade. A speculative B/C read in that interval would
+    // release the shared B slot and cancel A/B's generation. Leave existing
+    // operations and cleanup alone. Keep the decision bound to this pair.
+    if ([s[@"currentPairOnly"] isEqual:@YES] && !_autoCandidateID && !_futureAction &&
+        !_futureCleaning && !_autoPending && !_autoOrphans.count && _ownedRecipe &&
+        [_preparedBadge[@"binding"] isEqual:SGPair(s)] &&
+        [_preparedBadge[@"receipt"] isEqual:_firstRefreshReceipt] &&
+        [_preparedBadge[@"recipe"] isEqual:_ownedRecipe] &&
+        [_preparedBadge[@"generation"] isEqual:@(_generation)] &&
+        (_stagedWaitingIncoming || [_preparedBadge[@"verifiedFades"] boolValue])) return;
     if(!_futurePair||[[_futurePair status][@"phase"]isEqual:@"stopped"]||[[_futurePair status][@"phase"]isEqual:@"failed"]){
         SGAutoDJFuturePair *candidate=[SGAutoDJFuturePair new];NSString*error=nil;if(![candidate beginWithSupervisor:supervisor exclusiveAdmission:YES now:now error:&error]){_autoDetail=error;return;}
         _futurePair=candidate;_futurePlan=nil;_futureExclusive=YES;_futureCleaning=NO;_futurePollAt=0;
@@ -6738,6 +7484,19 @@ static void SGClearInheritedReplayWireEvidence(void) {
 }
 
 - (void)automaticDrainTick:(NSDictionary *)s now:(double)now {
+    // Recommendation handoff can return from preflight before its ordinary
+    // deadline check. A lost callback must not hold the serialized slot forever.
+    if (_autoActive && _autoDraining && _autoPending && _pending && _futureAction &&
+        (!isfinite(now) || !isfinite(_deadline) || now>=_deadline)) {
+        BOOL readOnly=[_futureAction[@"kind"] isEqual:@"queue"] && !_futureCleanupAck &&
+            !_futureCleanup && !_futureModeToken && !_futureRecipeToken && !_metadataToken;
+        ++_timeouts;
+        [self automaticFailCandidate:readOnly ? @"drain-queue-read-expired" : @"drain-write-or-echo-expired"];
+        // Only a pure read can be reissued quickly. Writes retain the normal
+        // unknown-outcome cleanup, ownership checks and backoff.
+        if (readOnly && isfinite(now)) _autoRetryAt=now+1.;
+        return;
+    }
     if(!_autoActive&&_autoDraining&&_firstRefreshCleanupDebt&&_pending&&[_futureAction[@"kind"]isEqual:@"queue"]){
         if(!isfinite(now)||now>=_deadline){
             ++_timeouts;_autoRetryAt=isfinite(now)?now+10:DBL_MAX;
@@ -6874,7 +7633,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
         !_lifetime&&!(_pending&&!_responseReceived);
 }
 - (BOOL)reservesNativeTransport {
-    if(!NSThread.isMainThread)return YES;
+    if(!NSThread.isMainThread || _clubInFlight)return YES;
     if([self firstPairPrerequisitePriority])return NO;
     // AutoDJ ownership persists between transitions, but it does not occupy
     // Spotify's unary transport while the coordinator is idle. A requested
@@ -6887,6 +7646,94 @@ static void SGClearInheritedReplayWireEvidence(void) {
         _futureExclusive||_futureCleaning||_futureCleanupAck||(_autoDraining&&!_autoDrainRecommendationScope)||_autoFault||
         _firstRefreshPending||_firstRefreshCleanupPending||_firstRefreshCleanupUnknown||
         _firstRefreshUnknown||_restoring;
+}
+
+// A seek before the preparation deadline does not change either occurrence.
+// Preserve only a live, acknowledged write with enough time for both echoes.
+// Called on main before the seek invalidates the current queue receipt.
+- (BOOL)settleAbsentWriteBeforeSeek {
+    if (!NSThread.isMainThread || !_pending || !_acknowledged || !_ownedRecipe || _observed ||
+        _ownedObserved || _restoring || _restoreNeeded || _stagedRebindPending || _queueChangePending ||
+        _modeOperation || !_outgoingModeToken || _stagedPostAckEmptyReads<2) return NO;
+    NSDictionary *s=_snapshot();
+    NSDictionary *map=SGFreshOrderedCurrentMap(s,_clock());
+    if (!s[@"searchFallbackStart"] || !SGSamePair(s,_pair) || ![SGOccurrence(s) isEqual:_ownedOccurrence] ||
+        !map || map[SGModeKey] || map[SGRecipeKey] || map[SGTransactionKey] ||
+        s[@"metadata"][SGModeKey] || s[@"metadata"][SGRecipeKey] || s[@"metadata"][SGTransactionKey] ||
+        ![s[@"orderedQueueWitness"][@"currentCanonicalMode"] isEqual:@"absent"] ||
+        [s[@"orderedQueueWitness"][@"acceptedGeneration"] unsignedIntegerValue]<_stagedLastEmptyGen) return NO;
+    NSDictionary *track=SGLeaseTrack(s,NO);
+    if (![_recipes canReleaseUnappliedOutgoing:track] || ![_modes canReleaseUnappliedOutgoing:track operation:_outgoingModeToken]) return NO;
+    if (![_recipes releaseUnappliedOutgoing:track]) return NO;
+    if (![_modes releaseUnappliedOutgoing:track operation:_outgoingModeToken]) return NO;
+    [self cancelWork]; [self clearOwnership];
+    _plan=nil; _acknowledged=_observed=_stagedWaitingIncoming=NO; _stagedCutoff=0;
+    return YES;
+}
+
+// A completed native refresh needs no more writes. An ordered read can
+// trail the player until its next seek, especially after an album handoff.
+// Keep the immutable publication cutoff for all writes. Only the read-only
+// confirmation of that exact, already applied plan gets the last two seconds.
+- (BOOL)awaitingAppliedFadesAt:(double)position snapshot:(NSDictionary *)s {
+    if (!_stagedWaitingIncoming || !_autoActive || _autoDraining || _autoFault ||
+        !_acknowledged || !_observed || !_ownedObserved || !_ownedRecipe ||
+        _pending || _autoPending || _restoring || _restoreNeeded || _queueChangePending ||
+        _firstRefreshPending || _firstRefreshUnknown || _firstRefreshCleanupPending ||
+        _firstRefreshCleanupUnknown || _firstPairStageFailed || _futureCleaning ||
+        ![s[@"currentPairOnly"] isEqual:@YES] || !isfinite(position) || position<0 ||
+        !isfinite(_stagedCutoff) || _stagedCutoff<=0) return NO;
+    NSDictionary *badge=_preparedBadge, *plan=badge[@"appliedPlan"];
+    double cue=[plan[@"startAms"] doubleValue]/1000.;
+    return isfinite(cue) && position<cue && fabs(cue-_stagedCutoff-2.)<.001 &&
+        [plan[@"startAms"] isEqual:badge[@"start"]] && [plan[@"durationMs"] isEqual:badge[@"span"]] &&
+        [plan[@"recipe"] isEqual:_ownedRecipe] && [badge[@"recipe"] isEqual:_ownedRecipe] &&
+        [badge[@"receipt"] isEqual:_firstRefreshReceipt] && [badge[@"generation"] isEqual:@(_generation)] &&
+        [_ownedOccurrence isEqual:SGOccurrence(s)] && [badge[@"binding"] isEqual:SGPair(s)] &&
+        ![s[@"sing"] boolValue] && !s[@"metadata"][SGTransactionKey] && ![s[@"metadata"][SGModeKey] isEqual:@"off"] &&
+        (!SGText(s[@"metadata"][SGRecipeKey]).length || [s[@"metadata"][SGRecipeKey] isEqual:_ownedRecipe]);
+}
+
+// First-track refresh can release its lease before playerMixReadyPair
+// returns a renderer pair. Preserve that exact receipt for an early seek
+// only when the player already reports the same recipe or fade geometry.
+- (BOOL)canKeepPreparedPairForSeek:(double)position {
+    if (!NSThread.isMainThread || !_preparedBadge || _queueChangePending || _pending ||
+        _autoPending || _firstRefreshPending || _firstRefreshCleanupPending ||
+        !isfinite(position) || position<0 || ![self hasAcknowledgedMixBadge]) return NO;
+    NSDictionary *s=_snapshot();
+    double cue=[_preparedBadge[@"start"] doubleValue], span=[_preparedBadge[@"span"] doubleValue];
+    if (!SGSamePair(s,_preparedBadge[@"binding"]) || ![self eligible:s] || [s[@"loading"] boolValue] ||
+        [s[@"sing"] boolValue] || position*1000.+2000.>cue || [s[@"position"] doubleValue]*1000.>=cue) return NO;
+    NSDictionary *m=s[@"metadata"];
+    if (m[SGTransactionKey] || [m[SGModeKey] isEqual:@"off"]) return NO;
+    if (_stagedWaitingIncoming) {
+        // Before the write deadline a staged pair needs six spare seconds.
+        // A completed refresh only needs the exact readback after the seek.
+        // Neither path grants renderer ownership from the badge alone.
+        return [s[@"currentPairOnly"] isEqual:@YES] && !_restoring && !_restoreNeeded &&
+            !_firstRefreshUnknown && !_firstRefreshCleanupUnknown && !_autoDraining && !_autoFault &&
+            _acknowledged && _observed && _ownedObserved && _ownedRecipe &&
+            [_preparedBadge[@"generation"] isEqual:@(_generation)] &&
+            [_preparedBadge[@"receipt"] isEqual:_firstRefreshReceipt] &&
+            [_preparedBadge[@"recipe"] isEqual:_ownedRecipe] && [_ownedOccurrence isEqual:SGOccurrence(s)] &&
+            (!SGText(m[SGRecipeKey]).length || [m[SGRecipeKey] isEqual:_ownedRecipe]) &&
+            [self modeReady:s] && (position+6.<_stagedCutoff || [self awaitingAppliedFadesAt:position snapshot:s]);
+    }
+    if (SGText(m[SGRecipeKey]).length) return [m[SGRecipeKey] isEqual:_preparedBadge[@"recipe"]];
+    if ([self verifiedRefreshPair:s]) return YES;
+    return SGQueueMilliseconds(m[@"audio.fade_out_start_time"])==cue &&
+        SGQueueMilliseconds(m[@"audio.fade_out_duration"])==span;
+}
+
+- (BOOL)canKeepSearchWriteForSeek:(double)position {
+    if (!isfinite(position) || position<0 || ![self awaitingPortableQueueEcho] ||
+        !_stagedWaitingIncoming || !_ownedRecipe || !_acknowledged || _restoreNeeded ||
+        !isfinite(_stagedCutoff) || position+16>=_stagedCutoff) return NO;
+    NSDictionary *live=_snapshot();
+    return live[@"searchFallbackStart"] && SGSamePair(live,_pair) &&
+        [SGOccurrence(live) isEqual:_ownedOccurrence] && ![live[@"loading"] boolValue] &&
+        ![live[@"paused"] boolValue] && !_queueChangePending;
 }
 
 - (BOOL)awaitingPortableQueueEcho {
@@ -6921,10 +7768,91 @@ static void SGClearInheritedReplayWireEvidence(void) {
         _firstRefreshCleanupDebt || _firstRefreshCleanupPending;
 }
 
+// The catalogue supervisor and the staged current-track path can both
+// observe the last album item. Spotify may materialize the two fades while
+// NEXT[0] (its station) never gains an explicit per-track mode. The supervisor
+// returns before the regular staged branch, so waiting for that mode alone
+// would cancel a valid fade at the cutoff. Reconcile only the original exact
+// refresh receipt against a new ordered read. This never writes queue rows,
+// changes modes, or qualifies as audio evidence.
+- (void)settleMaterializedFades:(NSDictionary *)s now:(double)now {
+    NSDictionary *badge=_preparedBadge, *plan=badge[@"appliedPlan"];
+    if (!plan || [badge[@"verifiedFades"] boolValue] || ![s[@"currentPairOnly"] boolValue] ||
+        !_autoActive || _autoDraining || !_acknowledged || !_ownedObserved || !_observed ||
+        _pending || _restoring || _restoreNeeded || _firstRefreshPending || _firstRefreshCleanupPending ||
+        _firstRefreshUnknown || _firstRefreshCleanupUnknown || _firstPairStageFailed ||
+        _futureCleaning || _autoFault || _queueChangePending ||
+        ![badge[@"receipt"] isEqual:_firstRefreshReceipt] || ![badge[@"generation"] isEqual:@(_generation)] ||
+        ![badge[@"binding"] isEqual:SGPair(s)] || ![badge[@"recipe"] isEqual:_ownedRecipe] ||
+        ![_ownedOccurrence isEqual:SGOccurrence(s)] || ![_ownedRecipe isEqual:plan[@"recipe"]] ||
+        ![self eligible:s] || ![self modeReady:s] || [s[@"loading"] boolValue] ||
+        [s[@"sing"] boolValue] || (_stagedWaitingIncoming && [s[@"position"] doubleValue]>=_stagedCutoff &&
+            ![self awaitingAppliedFadesAt:[s[@"position"] doubleValue] snapshot:s])) return;
+    NSDictionary *admission=SGAutoDJOrderedCurrentPairAdmission(s[@"orderedQueueWitness"],s,now);
+    if (![admission[@"allowed"] isEqual:@YES]) return;
+    NSDictionary *a=SGFreshOrderedCurrentMap(s,now),*next=SGFreshOrderedNextRow(s,now),*b=next[@"metadata"];
+    if (!a || !b || ![next[@"rawIndex"] isEqual:@0] || ![next[@"initialSegment"] isEqual:@YES] ||
+        !([next[@"complete"] isEqual:@YES] || [next[@"structurallyComplete"] isEqual:@YES]) ||
+        a[SGTransactionKey] || b[SGTransactionKey] ||
+        ![a[SGModeKey] isEqual:@"auto"] || [next[@"canonicalMode"] isEqual:@"conflict"] ||
+        [s[@"orderedQueueWitness"][@"currentCanonicalMode"] isEqual:@"conflict"] ||
+        (b[SGModeKey] && ![b[SGModeKey] isEqual:@"auto"]) ||
+        (a[SGRecipeKey] && ![a[SGRecipeKey] isEqual:_ownedRecipe]) ||
+        ![a[@"automix.transition_uri"] isEqual:@"spotify:core-auto-transition"] ||
+        ![b[@"automix.transition_uri"] isEqual:@"spotify:core-auto-transition"]) return;
+    BOOL catalogue=[admission[@"providerPolicy"] isEqual:@"context-prefix"] &&
+        [admission[@"currentProvider"] isEqual:@"context"] && [next[@"provider"] isEqual:@"context"] &&
+        SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(s[@"contextURI"])) &&
+        SGAutoDJRowOriginMatchesContext(a[@"context_uri"],s[@"contextURI"]) &&
+        SGAutoDJRowOriginMatchesContext(b[@"context_uri"],s[@"contextURI"]);
+    BOOL station=[admission[@"providerPolicy"] isEqual:@"catalogue-autoplay-next-zero-v1"] &&
+        [next[@"provider"] isEqual:@"autoplay"];
+    // A queued track may inherit the parent mode without owning a
+    // per-track mode. Require both the bound native receipt and a fresh,
+    // explicitly queued NEXT[0]. A changed queue never inherits this proof.
+    BOOL manual=[s[@"manualPairOnly"] isEqual:@YES] && SGManualQueueNextAdmission(next,s,now);
+    BOOL inherited=manual && !b[SGModeKey] && [_firstRefreshState isEqual:@"first-A-B-inherited-queue-mode"] &&
+        [_firstRefreshResult[@"inheritedQueueModeExperiment"][@"admitted"] isEqual:@YES] &&
+        [_firstRefreshResult[@"inheritedQueueModeExperiment"][@"samePair"] isEqual:@YES] &&
+        !_diagnosticInheritedQueueReplayPending && [self inheritedReplayScopeAllowed:s] &&
+        [SGFreshInheritedQueueNextRow(s,now) isEqual:next];
+    if (![b[SGModeKey] isEqual:@"auto"] && !inherited &&
+        (!(catalogue || station) || !SGNativeRecommendationContextReady(s))) return;
+    double span=[plan[@"durationMs"] doubleValue];
+    double rate=[plan[@"isBeatmatched"] boolValue] ? [plan[@"speedA"] doubleValue] : 1.;
+    double rateB=[plan[@"isBeatmatched"] boolValue] ? [plan[@"speedB"] doubleValue] : 1.;
+    if (!SGAutoDJFadeClocksMatch(span,rate,rateB,
+            SGQueueMilliseconds(b[@"audio.fade_in_duration"]),SGQueueMilliseconds(b[@"audio.fade_overlap"]),
+            (catalogue || station || manual) && [plan[@"isBeatmatched"] boolValue]) ||
+        !SGQueueMilliseconds(a[@"audio.fade_out_start_time"]) ||
+        SGQueueMilliseconds(a[@"audio.fade_out_start_time"])!=[plan[@"startAms"] unsignedIntegerValue] ||
+        SGQueueMilliseconds(a[@"audio.fade_out_duration"])!=span ||
+        (b[@"audio.fade_in_start_time"] && !SGUnsignedDecimalString(b[@"audio.fade_in_start_time"])) ||
+        SGQueueMilliseconds(b[@"audio.fade_in_start_time"])!=[plan[@"startBms"] unsignedIntegerValue]) return;
+    NSMutableDictionary *confirmed=[badge mutableCopy];
+    if (catalogue || station || manual) {
+        NSDictionary *occurrence=SGPlanOccurrence(s,s[@"uri"],s[@"uid"],s[@"nextURI"],s[@"nextUID"]);
+        double end=([plan[@"startBms"] doubleValue]+span*rateB/rate)/1000.;
+        _catalogueIncomingFade=@{@"state":@"applied",@"occurrence":occurrence,@"incomingEndSourceSeconds":@(end)};
+    }
+    NSDictionary *envelope=SGDJIncomingEnvelope(plan,b);
+    if (envelope) confirmed[@"incomingEnvelope"]=envelope;
+    if ([plan[@"outgoingSourceSeconds"] isKindOfClass:NSNumber.class])
+        _renderSourceWindow=SGDJRememberSourceWindow(_renderSourceWindow,SGOccurrence(s),
+            [plan[@"startAms"] doubleValue],span,[plan[@"outgoingSourceSeconds"] doubleValue]);
+    confirmed[@"verifiedFades"]=@YES;
+    _preparedBadge=[confirmed copy];
+    _stagedWaitingIncoming=NO;
+    _stagedCutoff=0;
+}
 - (void)tick {
     NSDictionary *s = _snapshot();
     double now = _clock();
+    SGDJObserveSourceClock(&_sourceClock,s,_autoplayNativeReceipt,now);
+    if ([self awaitingClubOrderEcho]) return;
+    if (_clubProposal) [self clubProposalReady:s at:now];
     [self prepareUpcomingCandidates:s now:now];
+    [self prepareClubOrder:s now:now];
     if ([s[@"enabled"] boolValue] && [s[@"playing"] boolValue] && SGHasIdentity(s) && !SGSamePair(s,_historyGatePair)) {
         _historyGatePair=SGPair(s);
         _historyGateReasons=[NSMutableSet set];
@@ -6984,6 +7912,16 @@ static void SGClearInheritedReplayWireEvidence(void) {
             _liveEchoTimingStatus=[held copy];return;
         }
     }
+    // A queue snapshot may disappear for a few ticks during playback.
+    // Never interpret that as permission to restart catalogue planning
+    // on the incoming deck. Allow a real cancellation or cleanup to drain.
+    if (!_autoActive && !_autoDraining && !_firstRefreshCleanupDebt && !_pending &&
+        !_restoring && !_restoreNeeded && !_autoFault && !_futureCleaning &&
+        [s[@"enabled"] boolValue] && [s[@"playing"] boolValue] && [s[@"localOutput"] boolValue] &&
+        [self nativeAutoplayPreviousOverlapActive:s]) {
+        [self note:@"waiting-recommendation-overlap" detail:@"Keeping the current incoming fade through a queue refresh"];
+        return;
+    }
     [self automaticPreflight:s now:now];
     // A first near-start clock sample is intentionally insufficient for local
     // timing. Resume the exact held pair once ordinary ticks have established
@@ -7015,23 +7953,66 @@ static void SGClearInheritedReplayWireEvidence(void) {
                 [self cancelWork];
             }
             _autoDrainRecommendationScope=nil;
-            [self automaticDrainTick:s now:now];return;
+            [self automaticDrainTick:s now:now];
+            if (_autoDraining) [self recordMixGate:_autoDetail.length ? _autoDetail : @"prior-pair-cleanup-pending" snapshot:s];
+            return;
         }
     }
-    if(!_autoActive&&[self tickFuturePair:s now:now])return;
+    if(!_autoActive&&[self tickFuturePair:s now:now]){
+        [self recordMixGate:@"future-pair-transport-busy" snapshot:s];return;
+    }
     // Snapshot admission BEFORE any lease reconciliation can settle an ACKed
     // operation from this tick's first clean echo. A late echo retains ownership
     // for cleanup; it cannot erase the deadline or authorize incoming readiness.
+    [self settleMaterializedFades:s now:now];
     BOOL stagedDeadline=SGStagedPublication(s) && _pending && now>=_deadline;
     BOOL stagedCutoff=SGStagedPublication(s) && _stagedWaitingIncoming && _ownedRecipe &&
         !_restoreNeeded && !_restoring && _stagedCutoff>0 &&
-        isfinite([s[@"position"] doubleValue]) && [s[@"position"] doubleValue]>=_stagedCutoff;
+        isfinite([s[@"position"] doubleValue]) && [s[@"position"] doubleValue]>=_stagedCutoff &&
+        ![self awaitingAppliedFadesAt:[s[@"position"] doubleValue] snapshot:s];
     if(stagedDeadline || stagedCutoff){
-        if(_ownedRecipe)_restoreNeeded=YES;
+        BOOL missingRecipe=stagedDeadline && _acknowledged && !_observed && _ownedRecipe;
+        BOOL missingMode=stagedDeadline && _modeAcknowledged && _modeOperation;
+        BOOL unappliedBaselineVerified = missingRecipe && !_ownedObserved && _stagedPostAckEmptyReads > 0;
+        if(_ownedRecipe && !unappliedBaselineVerified)_restoreNeeded=YES;
         if(_fetching && _fetchAttempts>=2)_mixabilityStopped=YES;
+        if (unappliedBaselineVerified) {
+            // Only retire never-observed outgoing writes with repeated clean absence.
+            NSDictionary *m=SGFreshOrderedCurrentMap(s,now);
+            if (!m && !_finalReadRequested && _stagedPostAckEmptyReads>=2 && SGSamePair(s,_pair) &&
+                self.invalidateQueueAfterWrite && !_stagedRebindPending && !stagedCutoff) {
+                _finalReadRequested=YES;
+                _deadline=now+.75;
+                self.invalidateQueueAfterWrite(NO);
+                return;
+            }
+            if (self.observeSettlement) self.observeSettlement([NSString stringWithFormat:@"reads=%lu fresh=%d pair=%d mode=%@ token=%d",
+                (unsigned long)_stagedPostAckEmptyReads, m!=nil, SGSamePair(s,_pair),s[@"orderedQueueWitness"][@"currentCanonicalMode"],_outgoingModeToken!=nil]);
+            if (_stagedPostAckEmptyReads>=2 && SGSamePair(s,_pair) && m &&
+                !m[SGRecipeKey] && !m[SGModeKey] && !m[SGTransactionKey] &&
+                !s[@"metadata"][SGModeKey] && !s[@"metadata"][SGRecipeKey] &&
+                [s[@"orderedQueueWitness"][@"currentCanonicalMode"] isEqual:@"absent"]) {
+                NSDictionary *track=SGLeaseTrack(s,NO);
+                BOOL r=[_recipes releaseUnappliedOutgoing:track];
+                BOOL t=[_modes releaseUnappliedOutgoing:track operation:_outgoingModeToken];
+                if (self.observeSettlement) self.observeSettlement([NSString stringWithFormat:@"recipe=%d mode=%d",r,t]);
+            }
+        }
         [self cancelWork];
-        if(stagedDeadline){++_timeouts;_retryAt=now+10;}
-        [self note:@"cleanup-pending" detail:@"Staged deadline or activation cutoff expired; retaining owned metadata for cleanup"];
+        if (unappliedBaselineVerified) {
+            [self clearOwnership];
+            _plan = nil; _acknowledged = _observed = NO;
+            _stagedWaitingIncoming = NO; _stagedCutoff = 0;
+            _suppressedPair = SGPair(s); _suppressedForInsufficientLead = NO; _suppressedLeadCutoff = 0;
+            ++_timeouts; _retryAt = now + 2;
+            [self note:@"fallback" detail:@"Outgoing recipe acknowledged without player confirmation; baseline unchanged"];
+        } else {
+            if(stagedDeadline){++_timeouts;_retryAt=now+10;}
+            NSString *reason=missingRecipe ? @"Outgoing recipe acknowledged without player confirmation" :
+                missingMode ? @"Incoming mode acknowledged without player confirmation" :
+                stagedCutoff ? @"Transition activation window expired" : @"Transition preparation timed out";
+            [self note:@"cleanup-pending" detail:reason];
+        }
     }
     NSArray *observationRecords=SGLeaseRecords(s);
     if(_autoActive)observationRecords=[self automaticRecords:s now:now];
@@ -7099,6 +8080,8 @@ static void SGClearInheritedReplayWireEvidence(void) {
     [self reconcileOwnership:s];
     if(ownershipGeneration!=_generation || ownershipRequest!=_requestID)return;
     [self updateMixingPresentation:s];
+    if (_pending && _restoring && now<_deadline)
+        [self recordMixGate:_responseReceived ? @"cleanup-awaiting-queue-echo" : @"cleanup-awaiting-response" snapshot:s];
     if (_pending && now >= _deadline) {
         if (SGSamePair(s,_pair) && !_restoring && (_fetching || [_phase isEqual:@"analyzing"] || [_phase isEqual:@"submitting"])) {
             BOOL publishing=[_phase isEqual:@"submitting"];
@@ -7126,9 +8109,10 @@ static void SGClearInheritedReplayWireEvidence(void) {
         if([_firstRefreshState isEqual:@"first-A-B-releasing-mode"]){_firstPairModeReleasePending=NO;_firstPairStageFailed=YES;_firstRefreshState=@"first-A-B-fallback";}
         if (_ownedRecipe) _restoreNeeded = YES;
         if (_fetching && _fetchAttempts >= 2) _mixabilityStopped = YES;
+        BOOL waitingForEcho=_responseReceived && (_modeAcknowledged || _acknowledged);
         [self cancelWork]; _restoring = NO; ++_timeouts; _retryAt = now + 10;
         // Ownership remains until restored or superseded, even after a timeout.
-        [self note:@"fallback" detail:@"Native request timed out; Spotify keeps playback ownership"];
+        [self note:@"fallback" detail:waitingForEcho ? @"Player acknowledged the write but did not confirm metadata" : @"Native request timed out; Spotify keeps playback ownership"];
     }
     if (![s[@"enabled"] boolValue]) {
         if (_pending && !_restoring) [self cancelWork];
@@ -7188,6 +8172,22 @@ static void SGClearInheritedReplayWireEvidence(void) {
         [self publish:publication[@"plan"] pair:publication[@"pair"] generation:_generation];
         return;
     }
+    if ([s[@"currentPairOnly"] isEqual:@YES] && SGNativeMenuAlreadySelected(s) &&
+        [self canUsePlayerMenuForSnapshot:s]) return;
+    // Let the actual player request its menu before a SetQueue transaction
+    // makes this pair ineligible. Never delay an end seek or an owned write.
+    if ([s[@"currentPairOnly"] isEqual:@YES] && [s[@"contextURI"] isEqual:s[@"uri"]] &&
+        [s[@"position"] doubleValue]<3 && [s[@"duration"] doubleValue]>45 &&
+        !recommendationDuringDrain && [self canUsePlayerMenuForSnapshot:s]) {
+        NSArray *identity=nativeMenuIdentity(s);
+        if (identity && ![_menuWindowPair isEqual:identity]) {
+            _menuWindowPair=[identity copy]; _menuWindowEnd=now+3;
+        }
+        if (identity && now<_menuWindowEnd) {
+            [self note:@"player-menu" detail:@"Waiting for Spotify's current Search transition"];
+            return;
+        }
+    }
     BOOL nativeRecommendation=recommendationDuringDrain||[self nativeAutoplayOwnsCurrentPlanning:s now:now];
     if((SGEntryRequiresOrderedProof(s)||nativeRecommendation) &&
        (!_autoActive||recommendationDuringDrain) && !_ownedRecipe && !_pending && !_restoring && !_restoreNeeded &&
@@ -7200,7 +8200,16 @@ static void SGClearInheritedReplayWireEvidence(void) {
             [self note:@"waiting-recommendation-proof" detail:admission[@"reason"]];return;
         }
     }
-    if(_autoActive&&!recommendationDuringDrain){[self automaticTick:s now:now];return;}
+    if(_autoActive&&!recommendationDuringDrain){
+        [self automaticTick:s now:now];
+        if (_autoActive && !_plan && ![_firstRefreshBinding isEqual:SGPair(s)]) {
+            NSString *gate=_autoPending ? @"automatic-transport-pending" :
+                _firstRefreshCleanupPending ? @"prior-refresh-cleanup-pending" :
+                _autoFault ? @"automatic-supervisor-fault" : @"automatic-awaiting-current-plan";
+            [self recordMixGate:gate snapshot:s];
+        }
+        return;
+    }
     if([self automaticWanted:s]&&_autoActive&&!recommendationDuringDrain){
         [self restoreIfOwned:s];
         if(!_ownedRecipe)[self note:@"native-fallback" detail:@"Automatic lookahead awaits a fresh admissible supervisor; no late current recipe is submitted"];
@@ -7210,7 +8219,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
     if (![_pair isEqual:pair]) {
         if (!_restoring) {
             NSArray *loan=recommendationDuringDrain?_autoDrainRecommendationScope:nil;
-            [self invalidate];
+            [self invalidatePlanning];
             // Representation of a new natural pair clears the old planner.
             // Keep the drain loan only if cancellation did not change playback.
             if(loan){
@@ -7225,20 +8234,34 @@ static void SGClearInheritedReplayWireEvidence(void) {
     }
     if (_suppressedPair) {
         if ([pair isEqual:_suppressedPair]) {
-            // A source-record miss is known to precede held-core admission.
-            // Retry it once only after a newer fresh ordered witness proves the
-            // same exact autoplay pair and the original cue still has lead time.
-            if(SGAutoplaySourceMismatchRetryReady(_autoplayNativeReceipt,s,_plan,now,
-                                                  _autoplayFreshEvidenceRetryUsed)){
-                _autoplayFreshEvidenceRetryUsed=YES;
-                _suppressedPair=nil;_pending=YES;_deadline=now+12;
-                [self publish:_plan pair:pair generation:_generation];
+            if (_suppressedForInsufficientLead && isfinite(_suppressedLeadCutoff) &&
+                isfinite([s[@"position"] doubleValue]) &&
+                _suppressedLeadCutoff - [s[@"position"] doubleValue] >= 18) {
+                _suppressedPair = nil;
+                _suppressedForInsufficientLead = NO;
+                _suppressedLeadCutoff = 0;
+            } else {
+                // A source-record miss is known to precede held-core admission.
+                // Retry it once only after a newer fresh ordered witness proves the
+                // same exact autoplay pair and the original cue still has lead time.
+                if(SGAutoplaySourceMismatchRetryReady(_autoplayNativeReceipt,s,_plan,now,
+                                                      _autoplayFreshEvidenceRetryUsed)){
+                    _autoplayFreshEvidenceRetryUsed=YES;
+                    _suppressedPair=nil;_pending=YES;_deadline=now+12;
+                    [self publish:_plan pair:pair generation:_generation];
+                }
+                return;
             }
-            return;
+        } else {
+            _suppressedPair = nil;
+            _suppressedForInsufficientLead = NO;
+            _suppressedLeadCutoff = 0;
         }
-        _suppressedPair = nil;
     }
-    if (_restoreNeeded && _ownedRecipe) { [self restoreIfOwned:s]; return; }
+    if (_restoreNeeded && _ownedRecipe) {
+        [self recordMixGate:@"awaiting-owned-recipe-restore" snapshot:s];
+        [self restoreIfOwned:s]; return;
+    }
     if(!modesValid || !recipesValid || [_modes readinessForTrack:SGLeaseTrack(s,NO)]==SGAutoDJModeLeaseVeto ||
         [_modes readinessForTrack:SGLeaseTrack(s,YES)]==SGAutoDJModeLeaseVeto) {
         if(_pending)[self cancelWork];
@@ -7259,7 +8282,49 @@ static void SGClearInheritedReplayWireEvidence(void) {
         if(cleanup){[self beginRecipeCleanup:cleanup snapshot:s];return;}
     }
     BOOL staged=SGStagedPublication(s);
-    if(staged){NSDictionary *recipeMap=SGRecipeCurrentMap(s,now);_observed = _acknowledged && !recipeMap[SGTransactionKey] && [recipeMap[SGRecipeKey] isEqual:_ownedRecipe];}
+    if(staged){
+        NSDictionary *recipeMap=SGRecipeCurrentMap(s,now);
+        _observed = _acknowledged && !recipeMap[SGTransactionKey] && [recipeMap[SGRecipeKey] isEqual:_ownedRecipe];
+        // Track genuinely fresh post-ACK GetQueue reads where the outgoing recipe is still absent.
+        // Only after observing a post-ACK absent readback may the runtime invoke a single bounded
+        // supported-interface context rebind (e.g. updateWithContext:), never on an arbitrary timer.
+        if (_acknowledged && _ownedRecipe && !_observed && !_ownedObserved && !_restoring && !_restoreNeeded &&
+            [s[@"orderedQueueWitness"] isKindOfClass:NSDictionary.class]) {
+            NSDictionary *w = s[@"orderedQueueWitness"];
+            NSUInteger gen = [w[@"acceptedGeneration"] unsignedIntegerValue];
+            NSDictionary *qMap = SGFreshOrderedCurrentMap(s, now);
+            if (qMap && gen > _outgoingAckGeneration && gen != _stagedLastEmptyGen &&
+                !qMap[SGTransactionKey] && !qMap[SGRecipeKey]) {
+                _stagedLastEmptyGen = gen;
+                ++_stagedPostAckEmptyReads;
+                if (!_stagedRebindAttempted && !_stagedRebindPending && self.rebindSearchUpdate &&
+                    isfinite(_stagedCutoff) && _stagedCutoff - [s[@"position"] doubleValue] >= 12) {
+                    _stagedRebindAttempted = YES;
+                    _stagedRebindPending = YES;
+                    NSUInteger rebindGen = _generation;
+                    NSUInteger rebindReq = _requestID;
+                    __weak typeof(self) weak = self;
+                    BOOL started = self.rebindSearchUpdate(s, _ownedRecipe, ^(BOOL submitted, BOOL accepted) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            typeof(self) self = weak;
+                            if (!self || rebindGen != self->_generation || rebindReq != self->_requestID) return;
+                            self->_stagedRebindPending = NO;
+                            if (submitted && accepted) {
+                                self->_outgoingAckGeneration = MAX(self->_outgoingAckGeneration, self->_stagedLastEmptyGen);
+                                // Pre-refresh absence cannot establish the post-refresh baseline.
+                                self->_stagedPostAckEmptyReads = 0;
+                                if (self.invalidateQueueAfterWrite) self.invalidateQueueAfterWrite(NO);
+                                double cap = isfinite(self->_stagedCutoff) ? fmax(self->_deadline, self->_clock() + 5) : self->_deadline;
+                                self->_deadline = cap;
+                                [self note:@"awaiting-state" detail:@"Context rebind submitted; waiting for fresh outgoing metadata echo"];
+                            }
+                        });
+                    });
+                    if (!started) _stagedRebindPending = NO;
+                }
+            }
+        }
+    }
     // A nil target performs only prior-ownership cleanup/confirmation. It cannot
     // acquire C simply because B just became current and its candidate is unplanned.
     BOOL holdFirstIncomingMode=nativeRecommendation||[self firstPairHoldIncomingMode:s now:now];
@@ -7267,7 +8332,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
         NSDictionary *target=(staged || (SGSourceProbe(s)&&![self automaticWanted:s]) || SGFutureReserved(s)) ? nil : SGLeaseTrack(s,YES);
         NSDictionary *operation=[_modes nextOperationForIncomingTrack:target error:&modeError];
         if (!operation && target && !modeError && _portableIncomingAck)
-            operation=[self retryInterruptedPlaylistMode:s now:now];
+            operation=[self retryInterruptedPortableMode:s now:now];
         if(operation){[self beginModeOperation:operation snapshot:s];return;}
     }
 #if SG_DRIVER
@@ -7296,6 +8361,11 @@ static void SGClearInheritedReplayWireEvidence(void) {
         if(SGSourceProbe(s) && ![self automaticWanted:s] && (!SGPlanDurations(s,now,&sourceA,&sourceB) || [s[@"position"] doubleValue]>15)) {
             _restoreNeeded=YES;[self cancelWork];[self restoreIfOwned:s];
             [self note:@"cleanup-pending" detail:@"Source-bound diagnostic B activation window ended; restoring owned recipe"];return;
+        }
+        if (_stagedCutoff-[s[@"position"] doubleValue]<8 &&
+            [self awaitingAppliedFadesAt:[s[@"position"] doubleValue] snapshot:s]) {
+            [self note:@"awaiting-state" detail:@"Waiting for the already applied native fade pair"];
+            return;
         }
         // One full 8s mode/echo deadline must fit before the immutable safe cutoff.
         if(_stagedCutoff-[s[@"position"] doubleValue]<8) {
@@ -7340,6 +8410,14 @@ static void SGClearInheritedReplayWireEvidence(void) {
     id<SGAutoDJNativeTransport> transport = _transport;
     if (!transport) { [self note:@"waiting" detail:@"Waiting for Spotify's native transport"]; return; }
     if (_mixabilityStopped) return;
+    if (s[@"searchFallbackStart"] && !_ownedRecipe) {
+        NSDictionary *outgoing=SGLeaseTrack(s,NO);
+        if ([_modes priorModeForOwnedTrack:outgoing] &&
+            [_modes readinessForTrack:outgoing]==SGAutoDJModeLeaseWaiting) {
+            [self note:@"waiting-outgoing" detail:@"Waiting for the prior outgoing mode to settle"];
+            return;
+        }
+    }
     if (_mixabilityReady) { [self analyze:s]; return; }
     if (_fetchAttempts >= 2) { _mixabilityStopped = YES; return; }
     NSString *error;
@@ -7401,6 +8479,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
     if(!current||![current[SGRecipeKey]isEqual:_ownedRecipe]||current[SGTransactionKey]||
        !revision.length||next[@"metadata"][SGTransactionKey]||
        ![next[@"uri"]isEqual:s[@"nextURI"]]||![next[@"uid"]isEqual:s[@"nextUID"]])return NO;
+    SGDJClearSourceClock(&_sourceClock);
     _queueChangePair=[SGPair(s)copy];_queueChangeRevision=[revision copy];
     _queueChangeCurrentMap=[current copy];_queueChangeNextMap=[next copy];_queueChangePending=YES;
     [self cancelEntryPreparation:@"queue-change-admission"];
@@ -7455,7 +8534,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
         [self note:@"waiting-playlist-source" detail:@"Waiting for the resolved playlist occurrence before choosing source timing"];
         return;
     }
-    NSDictionary *sourceProof=[self automaticWanted:s]?SGVerifiedNativeSourceBounds(s,now):nil;
+    NSDictionary *sourceProof=SGNeedsPairBounds(s)?SGVerifiedNativeSourceBounds(s,now):nil;
 #if SG_DRIVER
     if(!sourceProof&&SGSourceProbe(s))sourceProof=SGAutoDJDiagnosticSourceBounds(s,now);
 #endif
@@ -7481,7 +8560,12 @@ static void SGClearInheritedReplayWireEvidence(void) {
 #if SG_DRIVER
             const double responseReceivedAt=self->_clock();
 #endif
+            self->_styleMenu=bytes;
+            self->_styleOccurrence=SGPlanOccurrence(s,s[@"uri"],s[@"uid"],s[@"nextURI"],s[@"nextUID"]);
             NSUInteger musicRevision=self->_musicalRevision;
+            NSDictionary *renderWindow=self->_renderSourceWindow;
+            BOOL haveDirectWriter=self->_autoplayRecipeSubmitter!=nil;
+            double earlierSeconds=haveDirectWriter ? SGDJSourceClockProjection(&self->_sourceClock,s,outgoingDuration) : 0.;
             double rankStarted=self->_clock();
             SGRankMusicalEvidence(^dispatch_block_t {
             NSString *failure;
@@ -7545,16 +8629,70 @@ static void SGClearInheritedReplayWireEvidence(void) {
                 NSDictionary *liveAudit = nil;
                 double shownDuration = [s[@"duration"] doubleValue];
                 NSDictionary *promotion = sourceToken.length ? SGActivePromotionEnvelope(s, now, outgoingDuration, incomingDuration) : nil;
-                if (promotion && exactAutoplay && shownDuration > 0 && shownDuration < outgoingDuration) {
-                    NSDictionary *fitting=SGAutoDJStreamingCurrentDJPlanForQueue(bytes,s[@"uri"],s[@"nextURI"],
-                        outgoingDuration,incomingDuration,shownDuration,[s[@"position"]doubleValue],
-                        [s[@"blendSeconds"]doubleValue],SGPairSeed(s),YES,manualNext,&liveAudit,&failure);
-                    if ([fitting[@"djMixCandidate"]isEqual:@YES]) plan=fitting;
+                if ([s[@"currentPairOnly"] isEqual:@YES]) {
+                    plan=SGAutoDJSpotifyMenuPlan(bytes,s[@"uri"],s[@"nextURI"],
+                        shownDuration>0 ? MIN(shownDuration,outgoingDuration) : outgoingDuration,
+                        incomingDuration,[s[@"position"] doubleValue],SGAutoDJPrefersLongOverlap());
+                    BOOL preserve=plan && [plan[@"renderDurationSeconds"] doubleValue]>=20. &&
+                        [plan[@"renderDurationSeconds"] doubleValue]<=32.01 &&
+                        fabs([plan[@"speedA"] doubleValue]-1.)<=.035 &&
+                        ([plan[@"matchedPreference"] length] || [plan[@"nativeOriginal"] boolValue]) &&
+                        ![plan[@"dj"][@"unsafe"] boolValue];
+                    // A verified manual -> station return has a renderer
+                    // handoff and can use the same phrase window as Search.
+                    // A queue-only metadata write cannot extend a short fade.
+                    BOOL canExtend=![admission[@"manualCurrentVerified"] boolValue] ||
+                        ([admission[@"manualTrackStationReturn"] isEqual:@YES] &&
+                         SGRecommendationPublicationAdmitted(admission) && promotion!=nil);
+                    if (!preserve && sourceToken.length && shownDuration>0 && canExtend) {
+                        double limit=SGDJBoundSourceWindow(renderWindow,SGOccurrence(s),outgoingDuration,
+                            SGPerformanceLimit(promotion,outgoingDuration,shownDuration));
+                        BOOL direct=haveDirectWriter && SGRecommendationPublicationAdmitted(admission) &&
+                            [SGFreshOrderedNextRow(s,now)[@"provider"] isEqual:@"autoplay"] &&
+                            SGNativeRecommendationContextReady(s);
+                        double searchFloor=SGDJWindowSearchFloor([s[@"position"] doubleValue],SGStagedPublication(s),direct);
+                        NSDictionary *window=SGAutoDJPerformancePlanForPlayback(bytes,s[@"uri"],s[@"nextURI"],
+                            outgoingDuration,incomingDuration,limit,searchFloor,SGAutoDJPrefersLongOverlap(),
+                            promotion[@"preparedEntryMs"],direct && exactAutoplay ? earlierSeconds : 0.,
+                            manualNext && [s[@"manualPairOnly"] boolValue]);
+                        if (window) {
+                            NSMutableDictionary *chosen=[window mutableCopy];
+                            chosen[@"presentationDurationSeconds"]=@(shownDuration);
+                            if (promotion) chosen[@"activePromotionEnvelope"]=promotion;
+                            plan=[chosen copy];
+                        }
+                    }
+                    if (plan && ![plan[@"nativeRecipeTimingPolicy"] hasPrefix:@"phrase-"] && SGAutoDJPrefersLongOverlap() && [plan[@"renderDurationSeconds"] doubleValue]<16. &&
+                        (!plan[@"matchedPreference"] || [plan[@"matchedPreference"] isEqual:@"Automatic"])) {
+                        NSDictionary *longPlan=SGAutoDJStreamingStagedDJPlanForQueue(bytes,s[@"uri"],s[@"nextURI"],
+                            outgoingDuration,incomingDuration,shownDuration,[s[@"position"] doubleValue],
+                            [s[@"blendSeconds"] doubleValue],SGPairSeed(s),exactAutoplay,manualNext,NULL,NULL);
+                        double length=[longPlan[@"renderDurationSeconds"] doubleValue];
+                        double limit=shownDuration>0 ? MIN(shownDuration,outgoingDuration) : outgoingDuration;
+                        if ([longPlan[@"djMixCandidate"] boolValue] && length>[plan[@"renderDurationSeconds"] doubleValue]+.5 &&
+                            [longPlan[@"startAms"] doubleValue]+MAX(length*1000.,[longPlan[@"durationMs"] doubleValue])<=limit*1000.+.5 &&
+                            [longPlan[@"incomingEndSourceSeconds"] doubleValue]<=incomingDuration+.001) {
+                            NSMutableDictionary *chosen=[longPlan mutableCopy];
+                            chosen[@"menuCount"]=plan[@"menuCount"]; chosen[@"menuMax"]=plan[@"menuMax"];
+                            plan=[chosen copy];
+                        }
+                    }
                 }
+                // With both playback clocks verified, score the full source first.
+                // The bounded fallback below still applies when that proof is absent.
                 if (promotion && !plan) {
                     NSDictionary *native = SGAutoDJStreamingCurrentDJPlanForQueue(bytes, s[@"uri"], s[@"nextURI"], outgoingDuration,
                         incomingDuration, outgoingDuration, [s[@"position"] doubleValue],
                         [s[@"blendSeconds"] doubleValue], SGPairSeed(s), exactAutoplay, manualNext, &liveAudit, &failure);
+                    // The extended DJ variant may move the entire overlap ahead
+                    // of promotion. Prefer a fitting unshifted phrase in that case.
+                    if ([native[@"startAms"] doubleValue]+[native[@"durationMs"] doubleValue]<=shownDuration*1000.) {
+                        NSDictionary *phrase=SGAutoDJSpotifyMenuPlan(bytes,s[@"uri"],s[@"nextURI"],
+                            outgoingDuration,incomingDuration,[s[@"position"] doubleValue],SGAutoDJPrefersLongOverlap());
+                        double phraseEnd=[phrase[@"startAms"] doubleValue]+[phrase[@"durationMs"] doubleValue];
+                        if (phraseEnd>shownDuration*1000. && phraseEnd<=outgoingDuration*1000.+.5 &&
+                            [phrase[@"durationMs"] doubleValue]<=32000.) native=phrase;
+                    }
                     double endMs = [native[@"startAms"] doubleValue] + fmax([native[@"durationMs"] doubleValue],
                         [native[@"renderDurationSeconds"] doubleValue] * 1000.);
                     if ([native[@"djMixCandidate"] isEqual:@YES] && isfinite(endMs) && endMs <= outgoingDuration * 1000. + .5) {
@@ -7571,6 +8709,16 @@ static void SGClearInheritedReplayWireEvidence(void) {
 #if SG_DRIVER
                 candidateAudit = liveAudit;
 #endif
+                BOOL manualReturn=[admission[@"allowed"] isEqual:@YES] &&
+                    [admission[@"manualCurrentVerified"] isEqual:@YES] &&
+                    [admission[@"providerPolicy"] isEqual:@"manual-current-to-autoplay-next-zero-v1"];
+                if (![plan[@"djMixCandidate"] boolValue] && sourceToken.length &&
+                    [s[@"currentPairOnly"] boolValue] && shownDuration>0 &&
+                    (manualReturn || (manualNext && SGManualQueueNextAdmission(SGFreshOrderedNextRow(s,now),s,now)))) {
+                    NSDictionary *shorter=SGAutoDJQueuedMenuPlan(bytes,s[@"uri"],s[@"nextURI"],
+                        MIN(shownDuration,outgoingDuration),incomingDuration,[s[@"position"] doubleValue]);
+                    if (shorter) { plan=shorter; failure=nil; }
+                }
                 const double presentationDuration = [s[@"duration"] doubleValue];
                 if (![plan[@"djMixCandidate"] isEqual:@YES] && sourceToken.length &&
                     presentationDuration > 0 && presentationDuration < outgoingDuration &&
@@ -7614,7 +8762,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
                     plan=nil;
                 }
             }
-            if((SGSourceProbe(s)||[s[@"automaticFuturePairScheduling"]isEqual:@YES]) && plan) {
+            if((SGSourceProbe(s)||SGNeedsPairBounds(s)) && plan) {
                 double aEnd=([plan[@"startAms"] doubleValue]+[plan[@"durationMs"] doubleValue])/1000.;
                 double span=[plan[@"durationMs"] doubleValue]/1000.;
                 if([plan[@"isBeatmatched"] boolValue])span*=[plan[@"speedB"] doubleValue]/[plan[@"speedA"] doubleValue];
@@ -7629,6 +8777,11 @@ static void SGClearInheritedReplayWireEvidence(void) {
                 }
             }
             if(plan&&sourceToken){NSMutableDictionary*boundPlan=[plan mutableCopy];boundPlan[@"sourceDurationToken"]=sourceToken;
+                if ([s[@"manualPairOnly"] boolValue]) {
+                    boundPlan[@"manualPairBound"]=@YES;
+                    boundPlan[@"requiresRecommendationQueueProof"]=@YES;
+                    boundPlan[@"presentationDurationSeconds"]=s[@"duration"];
+                }
                 boundPlan[@"sourceDurationProof"]=sourceProof[@"proof"];
                 boundPlan[@"outgoingSourceSeconds"]=@(outgoingDuration);boundPlan[@"incomingSourceSeconds"]=@(incomingDuration);plan=[boundPlan copy];}
             if(outgoingEchoFallbackPlan&&sourceToken){NSMutableDictionary *fallback=[outgoingEchoFallbackPlan mutableCopy];
@@ -7747,7 +8900,36 @@ static void SGClearInheritedReplayWireEvidence(void) {
         isfinite(position)&&position>=start&&position<start+duration;
     _mixingStatus=@{@"active":@(active),@"progress":@(active?(position-start)/duration:0),@"plannedWindow":@YES,@"audioRenderVerified":@NO};
 }
+- (void)reconcileAppliedControlRevision:(NSDictionary *)snapshot occurrence:(NSDictionary *)occurrence {
+    NSDictionary *receipt = _autoplayNativeReceipt;
+    NSDictionary *prior = receipt[@"occurrence"];
+    if (![receipt[@"state"] isEqual:@"applied"] || !prior ||
+        [prior[@"controlRevision"] isEqual:occurrence[@"controlRevision"]]) return;
+    NSMutableDictionary *identity = [prior mutableCopy];
+    identity[@"controlRevision"] = occurrence[@"controlRevision"];
+    if (![identity isEqual:occurrence] || ![self eligible:snapshot] || ![self modeReady:snapshot]) return;
+    double now = _clock();
+    NSDictionary *admission = SGAutoDJOrderedCurrentPairAdmission(snapshot[@"orderedQueueWitness"],snapshot,now);
+    if (!SGRecommendationPublicationAdmitted(admission)) return;
+    NSDictionary *map = SGRecipeCurrentMap(snapshot,now);
+    NSString *encoded = SGText(map[SGRecipeKey]);
+    NSData *bytes = encoded.length && encoded.length <= 65536 ?
+        [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+    BOOL matches = bytes.length && [SGRecipeSHA256(bytes) isEqual:receipt[@"recipeSHA256"]];
+    if (!encoded.length) {
+        NSDictionary *expected = receipt[@"reply"][@"outgoingTrackInfo"][@"expectedOutgoingFields"];
+        matches = [expected[@"audio.fade_out_start_time"] length] &&
+            [expected[@"audio.fade_out_duration"] length] &&
+            [map[@"audio.fade_out_start_time"] isEqual:expected[@"audio.fade_out_start_time"]] &&
+            [map[@"audio.fade_out_duration"] isEqual:expected[@"audio.fade_out_duration"]];
+    }
+    if (!matches) return;
+    NSMutableDictionary *updated = [receipt mutableCopy];
+    updated[@"occurrence"] = occurrence;
+    _autoplayNativeReceipt = [updated copy];
+}
 - (NSDictionary *)playerAppliedAutoplayPair:(NSDictionary *)snapshot {
+    [self reconcileAppliedControlRevision:snapshot occurrence:SGPlanOccurrence(snapshot,snapshot[@"uri"],snapshot[@"uid"],snapshot[@"nextURI"],snapshot[@"nextUID"])];
     NSDictionary *receipt=_autoplayNativeReceipt;
     NSString *technique=SGText(receipt[@"technique"]);
     if (![receipt[@"state"]isEqual:@"applied"] || [receipt[@"auditionOnly"]isEqual:@YES] ||
@@ -7782,13 +8964,14 @@ static void SGClearInheritedReplayWireEvidence(void) {
         @"nextUID":occurrence[@"incomingUID"], @"controlRevision":occurrence[@"controlRevision"],
         @"startAms":receipt[@"startAms"], @"durationMs":receipt[@"durationMs"],
         @"nativeOutgoingCueReadback":@(installedCue),
-        @"tempoBridge":receipt[@"tempoBridge"] ?: @{}, @"nativeRateA":receipt[@"nativeRateA"] ?: @1,
+        @"dj":receipt[@"dj"] ?: @{}, @"mixBeatSeconds":receipt[@"mixBeatSeconds"] ?: @0, @"transitionStyle":receipt[@"transitionStyle"] ?: @"Automatic", @"tempoBridge":receipt[@"tempoBridge"] ?: @{}, @"nativeRateA":receipt[@"nativeRateA"] ?: @1,
         @"nativeRateB":receipt[@"nativeRateB"] ?: @1, @"isBeatmatched":receipt[@"isBeatmatched"] ?: @NO,
         @"startBms":receipt[@"startBms"] ?: @0,
         @"runtimeGeneration":@(_generation),
         @"planGeneration":receipt[@"requestID"] ?: @(_requestID),
         @"recipeIdentity":receipt[@"recipeSHA256"] ?: @"",
         @"outgoingSourceSeconds":[receipt[@"outgoingSourceSeconds"] isKindOfClass:NSNumber.class] ? receipt[@"outgoingSourceSeconds"] : @0,
+        @"incomingSourceSeconds":[receipt[@"incomingSourceSeconds"] isKindOfClass:NSNumber.class] ? receipt[@"incomingSourceSeconds"] : @0,
         @"presentationDurationSeconds": [receipt[@"playbackPresentationDurationSeconds"] isKindOfClass:NSNumber.class] ?
             receipt[@"playbackPresentationDurationSeconds"] : @0,
         @"incomingEndSeconds":[receipt[@"incomingEndSourceSeconds"] isKindOfClass:NSNumber.class] ?
@@ -7797,11 +8980,137 @@ static void SGClearInheritedReplayWireEvidence(void) {
             [receipt[@"incomingEndSourceSeconds"] doubleValue] > 0)};
 }
 
+// UI only. A native ACK can precede the metadata echo or survive its absence.
+// Never use this signal to drive tempo, held artwork or a Mixing indication.
+- (void)rememberBadgeForPlan:(NSDictionary *)plan binding:(NSArray *)binding {
+    _preparedBadge=nil;
+    if (!binding || ![plan[@"djMixCandidate"] isEqual:@YES] || !SGText(plan[@"recipe"]).length ||
+        [plan[@"fallback"] boolValue] || [plan[@"nativeFallback"] boolValue] ||
+        [plan[@"nativeRecipeConservativeOriginalFallback"] boolValue]) return;
+    _preparedBadge=@{@"binding":[binding copy],@"start":plan[@"startAms"]?:@0,
+                     @"span":plan[@"durationMs"]?:@0,@"recipe":plan[@"recipe"]};
+}
+
+// A paused local player may release its audio unit. Only the display can
+// reuse the acknowledged receipt; renderer admission still requires playback.
+- (BOOL)eligibleForBadge:(NSDictionary *)s {
+    if ([self eligible:s]) return YES;
+    BOOL retained = [s[@"pauseResumeReadyPair"] isKindOfClass:NSDictionary.class];
+    BOOL paused = [s[@"paused"] boolValue];
+    return (paused || (retained && [s[@"playing"] boolValue])) && [s[@"enabled"] boolValue] &&
+        ![s[@"repeatingTrack"] boolValue] && ![s[@"sing"] boolValue] &&
+        ([s[@"localOutput"] boolValue] || retained) &&
+        fabs([s[@"speed"] doubleValue] - 1) < .001;
+}
+
+- (BOOL)hasAcknowledgedMixBadge {
+    if (!NSThread.isMainThread) return NO;
+    if (_preparedBadge && !_restoring && !_restoreNeeded && !_autoFault && !_futureCleaning &&
+        !((_firstPairStageFailed || _firstRefreshUnknown) && [_firstRefreshBinding isEqual:_preparedBadge[@"binding"]])) {
+        NSDictionary *now=_snapshot();
+        NSDictionary *map=[now[@"metadata"] isKindOfClass:NSDictionary.class] ? now[@"metadata"] : nil;
+        NSString *recipe=SGText(map[SGRecipeKey]);
+        double pos=[now[@"position"] doubleValue]*1000., cue=[_preparedBadge[@"start"] doubleValue],
+            span=[_preparedBadge[@"span"] doubleValue];
+        if (SGHasIdentity(now) && SGSamePair(now,_preparedBadge[@"binding"]) && [self eligibleForBadge:now] &&
+            (!recipe.length || [recipe isEqual:_preparedBadge[@"recipe"]]) &&
+            isfinite(pos) && pos>=0 && isfinite(cue) && cue>=0 && isfinite(span) && span>0 && pos<cue+span)
+            return YES;
+    }
+    if (!_acknowledged || !_ownedRecipe.length || !_pair ||
+        _restoring || _restoreNeeded || _stagedWaitingIncoming || _futureCleaning || _autoFault ||
+        ![_ownedRecipe isEqual:_plan[@"recipe"]] || ![_plan[@"djMixCandidate"] isEqual:@YES] ||
+        [_plan[@"nativeRecipeConservativeOriginalFallback"] boolValue] ||
+        [_plan[@"fallback"] boolValue] || [_plan[@"nativeFallback"] boolValue]) return NO;
+    NSDictionary *s = _snapshot();
+    if (!SGHasIdentity(s) || !SGSamePair(s,_pair) || ![_ownedOccurrence isEqual:SGOccurrence(s)] ||
+        (_firstPairStageFailed && [_firstRefreshBinding isEqual:_pair]) || ![self eligibleForBadge:s]) return NO;
+    NSDictionary *metadata = [s[@"metadata"] isKindOfClass:NSDictionary.class] ? s[@"metadata"] : nil;
+    if (SGText(metadata[SGRecipeKey]).length && ![_ownedRecipe isEqual:metadata[SGRecipeKey]]) return NO;
+    double start = [_plan[@"startAms"] doubleValue], span = [_plan[@"durationMs"] doubleValue];
+    double position = [s[@"position"] doubleValue]*1000.;
+    return isfinite(start) && start>=0 && isfinite(span) && span>0 &&
+        isfinite(position) && position>=0 && position<start+span;
+}
+
+- (NSDictionary *)presentationForPlan:(NSDictionary *)plan binding:(NSArray *)binding requestID:(NSNumber *)requestID {
+    NSArray *outgoing=binding[0];
+    return @{@"uri":outgoing[0], @"uid":outgoing[1], @"sessionID":outgoing[2],
+        @"playbackID":outgoing[3], @"contextURI":outgoing[4], @"nextURI":binding[1],
+        @"nextUID":binding[2], @"controlRevision":binding[4], @"startAms":plan[@"startAms"]?:@0,
+        @"durationMs":plan[@"durationMs"]?:@0,
+        @"startBms":plan[@"startBms"]?:@0,
+        @"runtimeGeneration":@(_generation),
+        @"planGeneration":requestID,
+        @"dj":plan[@"dj"] ?: @{}, @"mixBeatSeconds":plan[@"mixBeatSeconds"] ?: @0, @"transitionStyle":plan[@"transitionStyle"] ?: @"Automatic", @"tempoBridge":plan[@"tempoBridge"] ?: @{}, @"nativeRateA":plan[@"speedA"] ?: @1,
+        @"nativeRateB":plan[@"speedB"] ?: @1, @"isBeatmatched":plan[@"isBeatmatched"] ?: @NO,
+        @"recipeIdentity":plan[@"recipeSHA256"] ?: plan[@"recipe"] ?: @"",
+        @"presentationDurationSeconds": plan[@"presentationDurationSeconds"] ?: @0,
+        @"presentationRetimedByWholeBars": plan[@"presentationRetimedByWholeBars"] ?: @NO,
+        @"presentationShiftMilliseconds": plan[@"presentationShiftMilliseconds"] ?: @0,
+        @"outgoingSourceSeconds": plan[@"outgoingSourceSeconds"] ?: @0,
+        @"incomingSourceSeconds": [plan[@"incomingSourceSeconds"] isKindOfClass:NSNumber.class] ? plan[@"incomingSourceSeconds"] : @0,
+        @"incomingEndSeconds":@(([plan[@"startBms"] doubleValue] + [plan[@"durationMs"] doubleValue] *
+            ([plan[@"isBeatmatched"] boolValue] && [plan[@"speedA"] doubleValue] > 0 ?
+                [plan[@"speedB"] doubleValue] / [plan[@"speedA"] doubleValue] : 1.)) / 1000.),
+        @"incomingEndMeasured":@NO};
+}
+
+// A completed native refresh already verified the ordered current recipe.
+// Use it only while that exact receipt still owns this playback occurrence.
+- (NSDictionary *)verifiedRefreshPair:(NSDictionary *)live {
+    NSDictionary *badge=_preparedBadge, *plan=badge[@"appliedPlan"];
+    if (!plan || !live || _queueChangePending || _firstRefreshPending || _firstRefreshCleanupPending ||
+        _firstRefreshUnknown || _firstRefreshCleanupUnknown || _firstPairStageFailed ||
+        _restoring || _restoreNeeded || _autoFault || _futureCleaning || _stagedWaitingIncoming ||
+        ![badge[@"generation"] isEqual:@(_generation)] ||
+        ![badge[@"receipt"] isEqual:_firstRefreshReceipt] ||
+        ![badge[@"binding"] isEqual:SGPair(live)] || ![self eligible:live] ||
+        ![self modeReady:live] || [live[@"loading"] boolValue] || [live[@"sing"] boolValue]) return nil;
+    NSDictionary *metadata=live[@"metadata"];
+    NSDictionary *ordered=SGFreshOrderedCurrentMap(live,_clock());
+    for (NSDictionary *map in @[metadata ?: @{},ordered ?: @{}]) {
+        if (map[SGTransactionKey] || [map[SGModeKey] isEqual:@"off"] ||
+            (SGText(map[SGRecipeKey]).length && ![map[SGRecipeKey] isEqual:badge[@"recipe"]])) return nil;
+    }
+    double pos=[live[@"position"] doubleValue]*1000., cue=[badge[@"start"] doubleValue], span=[badge[@"span"] doubleValue];
+    if (!isfinite(pos) || pos<0 || !isfinite(cue) || cue<=0 || !isfinite(span) || span<=0 || pos>=cue+span) return nil;
+    NSDictionary *pair=[self presentationForPlan:plan binding:badge[@"binding"] requestID:badge[@"requestID"]];
+    if (![badge[@"verifiedFades"] boolValue]) return pair;
+    NSMutableDictionary *materialized=[pair mutableCopy];
+    materialized[@"nativeOutgoingCueReadback"]=@YES;
+    materialized[@"incomingEndMeasured"]=@YES;
+    if (badge[@"incomingEnvelope"]) materialized[@"incomingEnvelope"]=badge[@"incomingEnvelope"];
+    return [materialized copy];
+}
+
 - (NSDictionary *)playerMixReadyPair {
     if (!NSThread.isMainThread) return nil;
     NSDictionary *fresh = _snapshot();
     NSDictionary *autoplay = [self playerAppliedAutoplayPair:fresh];
     if (autoplay) return autoplay;
+    // A narrowed Spotify menu prepares the badge. Mixing still requires the
+    // independent two-source audio witness in StreamingAutoDJ.
+    NSDictionary *menu;
+    @synchronized(NSProcessInfo.class) { menu=nativeMenuSelectedOccurrence; }
+    NSDictionary *selection=menu[@"plan"];
+    if (selection && [menu[@"identity"] isEqual:nativeMenuIdentity(fresh)] &&
+        [menu[@"revision"] isEqual:fresh[@"controlRevision"]] &&
+        [menu[@"sessionID"] isEqual:fresh[@"sessionID"]] && [menu[@"contextURI"] isEqual:fresh[@"contextURI"]] &&
+        [self canUsePlayerMenuForSnapshot:fresh] &&
+        [fresh[@"position"] doubleValue]*1000 < [selection[@"startAms"] doubleValue]+[selection[@"durationMs"] doubleValue]) {
+        NSMutableDictionary *ready=[[fresh dictionaryWithValuesForKeys:@[@"uri",@"uid",@"sessionID",@"playbackID",
+            @"contextURI",@"nextURI",@"nextUID",@"controlRevision"]] mutableCopy];
+        [ready addEntriesFromDictionary:@{@"startAms":selection[@"startAms"],@"startBms":selection[@"startBms"]?:@0,
+            @"durationMs":selection[@"durationMs"],@"incomingEndSeconds":selection[@"incomingEndSourceSeconds"]?:@0,
+            @"incomingEndMeasured":@NO,@"runtimeGeneration":@(_generation),@"planGeneration":menu[@"revision"],
+            @"nativeRateA":selection[@"speedA"]?:@1, @"nativeRateB":selection[@"speedB"]?:@1,
+            @"isBeatmatched":selection[@"isBeatmatched"]?:@NO,@"dj":selection[@"dj"] ?: @{}, @"mixBeatSeconds":selection[@"mixBeatSeconds"] ?: @0, @"transitionStyle":selection[@"transitionStyle"] ?: @"Automatic", @"tempoBridge":@{},
+            @"recipeIdentity":selection[@"recipeSHA256"]?:selection[@"recipe"],@"playerMenu":@YES}];
+        return [ready copy];
+    }
+    NSDictionary *verified=[self verifiedRefreshPair:fresh];
+    if (verified) return verified;
     if (!_pair || !_plan || !_ownedRecipe.length) return nil;
     NSString *technique=SGText(_plan[@"nativeRecipeTechnique"]).length?
         SGText(_plan[@"nativeRecipeTechnique"]):SGText(_plan[@"technique"]);
@@ -7832,26 +9141,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
     if (!fresh || ![_ownedOccurrence isEqual:SGOccurrence(fresh)] || !SGSamePair(fresh, _pair) ||
         (_firstPairStageFailed && [_firstRefreshBinding isEqual:SGPair(fresh)]) ||
         ![self eligible:fresh] || ![self modeReady:fresh]) return nil;
-    // Mirrors rendererAttached in status: native ACK plus the exact recipe echo
-    // has been observed. This does not claim audible overlap.
-    return @{@"uri":_ownedOccurrence[0], @"uid":_ownedOccurrence[1], @"sessionID":_ownedOccurrence[2],
-        @"playbackID":_ownedOccurrence[3], @"contextURI":_ownedOccurrence[4], @"nextURI":_pair[1],
-        @"nextUID":_pair[2], @"controlRevision":_pair[4], @"startAms":_plan[@"startAms"]?:@0,
-        @"durationMs":_plan[@"durationMs"]?:@0,
-        @"startBms":_plan[@"startBms"]?:@0,
-        @"runtimeGeneration":@(_generation),
-        @"planGeneration":@(_requestID),
-        @"tempoBridge":_plan[@"tempoBridge"] ?: @{}, @"nativeRateA":_plan[@"speedA"] ?: @1,
-        @"nativeRateB":_plan[@"speedB"] ?: @1, @"isBeatmatched":_plan[@"isBeatmatched"] ?: @NO,
-        @"recipeIdentity":_plan[@"recipeSHA256"] ?: _plan[@"recipe"] ?: @"",
-        @"presentationDurationSeconds": _plan[@"presentationDurationSeconds"] ?: @0,
-        @"presentationRetimedByWholeBars": _plan[@"presentationRetimedByWholeBars"] ?: @NO,
-        @"presentationShiftMilliseconds": _plan[@"presentationShiftMilliseconds"] ?: @0,
-        @"outgoingSourceSeconds": _plan[@"outgoingSourceSeconds"] ?: @0,
-        @"incomingEndSeconds":@(([_plan[@"startBms"] doubleValue] + [_plan[@"durationMs"] doubleValue] *
-            ([_plan[@"isBeatmatched"] boolValue] && [_plan[@"speedA"] doubleValue] > 0 ?
-                [_plan[@"speedB"] doubleValue] / [_plan[@"speedA"] doubleValue] : 1.)) / 1000.),
-        @"incomingEndMeasured":@NO};
+    return [self presentationForPlan:_plan binding:_pair requestID:@(_requestID)];
 }
 
 - (NSInteger)playerMixPresentationState {
@@ -7876,6 +9166,7 @@ static void SGClearInheritedReplayWireEvidence(void) {
         @"orderedCurrentMapFresh":@(currentMap!=nil),
         @"mixabilityReady":@(_mixabilityReady), @"mixabilityAttempts":@(_fetchAttempts),
         @"mixabilityStopped":@(_mixabilityStopped)} mutableCopy];
+    result[@"clubOrder"]=_clubStatus ?: @"idle";
     result[@"firstTransition"] = @{@"state":_firstRefreshState?:@"waiting-first-pair",
         @"binding":_firstRefreshBinding?:@[],@"deadline":@(_firstPairDeadline),
         @"refreshDeadline":@(_firstRefreshDeadline),@"pending":@(_firstRefreshPending),

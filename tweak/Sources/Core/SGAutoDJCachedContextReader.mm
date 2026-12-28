@@ -4,6 +4,7 @@
 #import "SGAutoDJControlEpoch.h"
 #import "SGAutoDJCurrentRefreshBackend.h"
 #include "SGAutoDJGateOccurrence.hpp"
+#include "SGAutoDJImageProfile.hpp"
 #include "SGAutoDJMachOImageRange.hpp"
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -33,18 +34,34 @@ namespace spotify { namespace connect { class LocalPlaybackView; } }
 
 namespace {
 constexpr uintptr_t kBase=0x100000000;
-constexpr uint8_t kUUID[16]={0xFB,0xCE,0x22,0xC1,0x7E,0x1B,0x3E,0x0D,0x9B,0xE8,0x66,0xFF,0x92,0x91,0x94,0x3E};
-constexpr uintptr_t kScopeGetter=0x100765738, kWeakGetter=0x10186DC64, kSchedulerGetter=0x104F7A748;
-constexpr uintptr_t kPostBlock=0x105128350, kSameThread=0x103781C20;
-constexpr uintptr_t kPrimary=0x10CA39558, kSecondary=0x10CA39690, kDelegate=0x10CA40C60;
-constexpr uintptr_t kIntentDelegate=0x10CA6BA38, kDelegateBEE8=0x10CA6BEE8, kDelegateUpdate=0x103D135A4, kDelegateBEE8Update=0x1097E4948;
-constexpr uintptr_t kPlatform=0x10CA3EDF8, kPlatformUpdate=0x1040C3814, kEngine=0x10CA51778, kEngineUpdate=0x1059B6A48;
-constexpr uintptr_t kSession=0x10CA518E0, kSessionID=0x104034A34, kSessionUpdate=0x101E4A698, kCatalog=0x106A1BDEC;
-constexpr uintptr_t kMetadataGetter=0x10715ECE4;
+struct ReaderAddresses {
+ uintptr_t scopeGetter, weakGetter, schedulerGetter, postBlock, sameThread;
+ uintptr_t primary, secondary, delegate, intentDelegate, delegateBEE8, delegateUpdate, delegateBEE8Update;
+ uintptr_t platform, platformUpdate, engine, engineUpdate;
+ uintptr_t session, sessionID, sessionUpdate, catalog, metadataGetter;
+ uintptr_t fullScopeConnectGetter;
+ size_t wrapperActiveOffset, wrapperDelegateOffset, sessionContextOffset;
+ const char *uuidString;
+};
+constexpr ReaderAddresses kReader9190 = {
+ 0x100765738, 0x10186DC64, 0x104F7A748, 0x105128350, 0x103781C20,
+ 0x10CA39558, 0x10CA39690, 0x10CA40C60, 0x10CA6BA38, 0x10CA6BEE8, 0x103D135A4, 0x1097E4948,
+ 0x10CA3EDF8, 0x1040C3814, 0x10CA51778, 0x1059B6A48,
+ 0x10CA518E0, 0x104034A34, 0x101E4A698, 0x106A1BDEC, 0x10715ECE4,
+ 0, 0x3C8, 0x420, 0x1088, "FBCE22C1-7E1B-3E0D-9BE8-66FF9291943E"
+};
+constexpr ReaderAddresses kReader924 = {
+ 0x108AA73D8, 0, 0x107E9F130, 0x104943318, 0x101D747E4,
+ 0x10DD47E68, 0x10DD47FA8, 0x10DD4DFE0, 0x10DD78C18, 0x10DD78E68, 0x1034CF448, 0x1070DAB9C,
+ 0x10DD4C750, 0x10039BBE8, 0x10DD5CCF0, 0x105D7CA34,
+ 0x10DD5CE58, 0x101BD4C50, 0x101CDBB5C, 0x100295030, 0x1007ACF44,
+ 0x102B09C74, 0x450, 0x4B0, 0x1150, "D7A6A3AE-1B3A-3F7C-9F90-29D39340D28E"
+};
 constexpr uint8_t kMetadataPrologue[16]={0xFF,0xC3,0x00,0xD1,0xF4,0x4F,0x01,0xA9,0xFD,0x7B,0x02,0xA9,0xFD,0x83,0x00,0x91};
 constexpr uint32_t kDelegateForwarder[4]={0xF9400400,0xF9400008,0xF9405104,0xD61F0080};
 constexpr uint32_t kSessionUpdateCode[2]={0xA9BC6FFC,0xA90157F6};
-struct Image {uintptr_t base=0;const mach_header_64 *header=nullptr;bool valid=false;
+struct Image {uintptr_t base=0;const mach_header_64 *header=nullptr;bool valid=false;bool is924=false;
+ const ReaderAddresses &addr()const{return is924 ? kReader924 : kReader9190;}
  uintptr_t address(uintptr_t p)const{return base+p-kBase;}
  bool contains(uintptr_t p,size_t n,bool executable=false)const {
   if(!valid||!header||!n||p>UINTPTR_MAX-n)return false;const uint8_t*b=reinterpret_cast<const uint8_t*>(header+1);size_t rem=header->sizeofcmds;
@@ -56,22 +73,22 @@ struct Image {uintptr_t base=0;const mach_header_64 *header=nullptr;bool valid=f
  }
 };
 Image image(){Image out;auto*h=_dyld_get_image_header(0);if(!h||h->magic!=MH_MAGIC_64||h->ncmds>512||h->sizeofcmds>65536)return out;
- out.header=reinterpret_cast<const mach_header_64*>(h);out.base=reinterpret_cast<uintptr_t>(h);const uint8_t*p=reinterpret_cast<const uint8_t*>(out.header+1);size_t rem=h->sizeofcmds;bool uuid=false,text=false;
+ out.header=reinterpret_cast<const mach_header_64*>(h);out.base=reinterpret_cast<uintptr_t>(h);const uint8_t*p=reinterpret_cast<const uint8_t*>(out.header+1);size_t rem=h->sizeofcmds;sg_autodj_profile::Kind kind=sg_autodj_profile::Kind::Unknown;bool text=false;
  for(uint32_t i=0;i<h->ncmds;++i){if(rem<sizeof(load_command))return Image{};auto*c=reinterpret_cast<const load_command*>(p);if(c->cmdsize<sizeof(load_command)||c->cmdsize>rem)return Image{};
-  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return Image{};uuid=!std::memcmp(reinterpret_cast<const uuid_command*>(p)->uuid,kUUID,16);}
+  if(c->cmd==LC_UUID){if(c->cmdsize<sizeof(uuid_command))return Image{};kind=sg_autodj_profile::kindForUUID(reinterpret_cast<const uuid_command*>(p)->uuid);}
   if(c->cmd==LC_SEGMENT_64){if(c->cmdsize<sizeof(segment_command_64))return Image{};auto*s=reinterpret_cast<const segment_command_64*>(p);if(!std::strncmp(s->segname,"__TEXT",16)){if(s->vmaddr!=kBase)return Image{};text=true;}}
-  p+=c->cmdsize;rem-=c->cmdsize;}out.valid=uuid&&text;return out;}
+  p+=c->cmdsize;rem-=c->cmdsize;}out.is924=(kind==sg_autodj_profile::Kind::Spotify924);out.valid=(kind!=sg_autodj_profile::Kind::Unknown)&&text;return out;}
 bool method(id object,SEL selector,uintptr_t expected,const Image&i){return object&&i.valid&&reinterpret_cast<uintptr_t>(class_getMethodImplementation(object_getClass(object),selector))==i.address(expected);}
 using ScopeIMP=id(*)(id,SEL); ScopeIMP originalScopeGetter=nullptr;
 os_unfair_lock cacheLock=OS_UNFAIR_LOCK_INIT;__weak id cachedScope;__weak SPTLocalPlaybackViewImpl*cachedAdapter;bool hooked=false;
 id captureScope(id scope,SEL selector){id adapter=originalScopeGetter(scope,selector);if(object_getClass(adapter)==objc_getClass("SPTLocalPlaybackViewImpl")){os_unfair_lock_lock(&cacheLock);cachedScope=scope;cachedAdapter=adapter;os_unfair_lock_unlock(&cacheLock);}return adapter;}
-bool install(const Image&i){@synchronized([NSProcessInfo class]){if(hooked)return true;if(!i.valid)return false;Class cls=objc_getClass("SPTCoreFullAuthenticatedScope");Method m=class_getInstanceMethod(cls,sel_registerName("localPlaybackView"));if(!m||std::strcmp(method_getTypeEncoding(m),"@16@0:8"))return false;IMP current=method_getImplementation(m);if(current==reinterpret_cast<IMP>(captureScope)){hooked=true;return true;}if(reinterpret_cast<uintptr_t>(current)!=i.address(kScopeGetter))return false;originalScopeGetter=reinterpret_cast<ScopeIMP>(current);method_setImplementation(m,reinterpret_cast<IMP>(captureScope));hooked=method_getImplementation(m)==reinterpret_cast<IMP>(captureScope);return hooked;}}
+bool install(const Image&i){@synchronized([NSProcessInfo class]){if(hooked)return true;if(!i.valid)return false;Class cls=objc_getClass("SPTCoreFullAuthenticatedScope");Method m=class_getInstanceMethod(cls,sel_registerName("localPlaybackView"));if(!m||std::strcmp(method_getTypeEncoding(m),"@16@0:8"))return false;IMP current=method_getImplementation(m);if(current==reinterpret_cast<IMP>(captureScope)){hooked=true;return true;}if(reinterpret_cast<uintptr_t>(current)!=i.address(i.addr().scopeGetter))return false;originalScopeGetter=reinterpret_cast<ScopeIMP>(current);method_setImplementation(m,reinterpret_cast<IMP>(captureScope));hooked=method_getImplementation(m)==reinterpret_cast<IMP>(captureScope);return hooked;}}
 NSDictionary *unavailable(NSDictionary*r,NSString*why){NSMutableDictionary*d=[r mutableCopy];d[@"available"]=@NO;d[@"reason"]=why;return [d copy];}
 #if SG_DRIVER
 NSDictionary *delegateSpanDiagnostics(const Image&i,uintptr_t table,uintptr_t expected,NSString*family){
  NSMutableDictionary*d=[@{@"observedTableAddress":[NSString stringWithFormat:@"0x%llx",(unsigned long long)table],
   @"expectedUnslidAddress":[NSString stringWithFormat:@"0x%llx",(unsigned long long)(expected-i.base+kBase)],
-  @"expectedFamily":family?:@"unknown",@"requestedSpan":@"0xA8",@"imageUUID":@"FBCE22C1-7E1B-3E0D-9BE8-66FF9291943E"} mutableCopy];
+  @"expectedFamily":family?:@"unknown",@"requestedSpan":@"0xA8",@"imageUUID":@(i.addr().uuidString)} mutableCopy];
  if(!i.valid||!i.header)return [d copy];
  const uint8_t*p=reinterpret_cast<const uint8_t*>(i.header+1);size_t rem=i.header->sizeofcmds;uint64_t nearest=UINT64_MAX;
  NSString*nearestName=@"(none)";uintptr_t nearestStart=0,nearestEnd=0;uint32_t nearestProtection=0;
@@ -115,25 +132,31 @@ struct Track {std::string uri,uid;std::map<std::string,std::string> metadata;};
 static_assert(sizeof(std::string)==0x18&&sizeof(std::map<std::string,std::string>)==0x18,"native libc++ layout");
 using IDGetter=std::string(*)(const void*);using MetadataGetter=const std::string*(*)(const void*,const std::string*);using Lookup=const Track*(*)(const void*,const Track*);
 NSDictionary *readOnCore(const void*wrapper,const Image&i,const NSDictionary*r,uintptr_t *sessionOut=nullptr,bool cleanupFallback=false,bool currentControllerFallback=false,bool hasHeldWork=false){
- uintptr_t localAddr=reinterpret_cast<uintptr_t>(wrapper);if(!wrapper||localAddr%8||localAddr>UINTPTR_MAX-0x428)return unavailable(echo(r),@"wrapper-shape");
- uint8_t local=static_cast<const uint8_t*>(wrapper)[0x3C8];if(local!=1)return unavailable(echo(r),@"inactive-local-delegate");
- uintptr_t delegate=0;std::memcpy(&delegate,static_cast<const uint8_t*>(wrapper)+0x420,8);if(!delegate||delegate%8||delegate>UINTPTR_MAX-0x18)return unavailable(echo(r),@"delegate-shape");
+ const auto &ad = i.addr();
+ uintptr_t localAddr=reinterpret_cast<uintptr_t>(wrapper);if(!wrapper||localAddr%8||localAddr>UINTPTR_MAX-(ad.wrapperDelegateOffset+0x10))return unavailable(echo(r),@"wrapper-shape");
+ uint8_t local=static_cast<const uint8_t*>(wrapper)[ad.wrapperActiveOffset];if(local!=1)return unavailable(echo(r),@"inactive-local-delegate");
+ uintptr_t delegate=0;std::memcpy(&delegate,static_cast<const uint8_t*>(wrapper)+ad.wrapperDelegateOffset,8);if(!delegate||delegate%8||delegate>UINTPTR_MAX-0x18)return unavailable(echo(r),@"delegate-shape");
+ if(i.is924){
+  uintptr_t ctrl=0;std::memcpy(&ctrl,static_cast<const uint8_t*>(wrapper)+ad.wrapperDelegateOffset+8,8);
+  int64_t owners=-1;
+  if(!ctrl||ctrl%8||!heldCurrentRead(ctrl+8,&owners,sizeof(owners))||owners<0)return unavailable(echo(r),@"delegate-weak-expired");
+ }
  uintptr_t platform=0,owner=delegate,visited[9]={};bool found=false;
  // Diagnostics accepts eight verified wrappers and still inspects the
  // resulting platform owner. The extra iteration is for that platform check;
  // a ninth known wrapper is rejected below before following another child.
  for(size_t depth=0;depth<=8;++depth){visited[depth]=owner;uintptr_t table=0;std::memcpy(&table,reinterpret_cast<const void*>(owner),8);
-  uintptr_t expected=table==i.address(kDelegate)||table==i.address(kIntentDelegate)?i.address(kDelegateUpdate):table==i.address(kDelegateBEE8)?i.address(kDelegateBEE8Update):0;
+  uintptr_t expected=table==i.address(ad.delegate)||table==i.address(ad.intentDelegate)?i.address(ad.delegateUpdate):table==i.address(ad.delegateBEE8)?i.address(ad.delegateBEE8Update):0;
   if(!expected){
    platform=owner;uintptr_t pt=table;
-   if(pt!=i.address(kPlatform)||!i.contains(pt,0xA8,false)){
+   if(pt!=i.address(ad.platform)||!i.contains(pt,0xA8,false)){
     NSDictionary *failure=unavailable(echo(r),@"unsupported-concrete-platform");
 #if SG_DRIVER
     // Distinguish an unrecognized delegate from a recognized platform whose
     // table is outside the verified image range. Never dispatch on either.
     NSMutableDictionary *detail=[failure mutableCopy];
     detail[@"delegateDepth"]=@(depth);
-    detail[@"expectedPlatformIdentityMatched"]=@(pt==i.address(kPlatform));
+    detail[@"expectedPlatformIdentityMatched"]=@(pt==i.address(ad.platform));
     const bool inImage=i.contains(pt,0xA8,false);
     detail[@"platformTableSpanInImage"]=@(inImage);
     // A build-relative identifier lets separate cold starts be compared without
@@ -143,13 +166,13 @@ NSDictionary *readOnCore(const void*wrapper,const Image&i,const NSDictionary*r,u
 #endif
     return failure;
    }
-   uintptr_t update=0;std::memcpy(&update,reinterpret_cast<const void*>(pt+0xA0),8);if(update!=i.address(kPlatformUpdate))return unavailable(echo(r),@"platform-update-mismatch");found=true;break;}
+   uintptr_t update=0;std::memcpy(&update,reinterpret_cast<const void*>(pt+0xA0),8);if(update!=i.address(ad.platformUpdate))return unavailable(echo(r),@"platform-update-mismatch");found=true;break;}
   if(depth==8)return unavailable(echo(r),@"delegate-chain-depth-limit");
   if(!i.contains(table,0xA8,false)){
    NSDictionary*failure=unavailable(echo(r),@"delegate-vtable-outside-image");
 #if SG_DRIVER
-   NSString*family=table==i.address(kDelegate)?@"delegate":table==i.address(kIntentDelegate)?@"intent-delegate":@"delegate-bee8";
-   NSMutableDictionary*diagnosed=[failure mutableCopy];diagnosed[@"delegateVTableDiagnostics"]=delegateSpanDiagnostics(i,table,i.address(table==i.address(kDelegate)?kDelegate:table==i.address(kIntentDelegate)?kIntentDelegate:kDelegateBEE8),family);failure=[diagnosed copy];
+   NSString*family=table==i.address(ad.delegate)?@"delegate":table==i.address(ad.intentDelegate)?@"intent-delegate":@"delegate-bee8";
+   NSMutableDictionary*diagnosed=[failure mutableCopy];diagnosed[@"delegateVTableDiagnostics"]=delegateSpanDiagnostics(i,table,i.address(table==i.address(ad.delegate)?ad.delegate:table==i.address(ad.intentDelegate)?ad.intentDelegate:ad.delegateBEE8),family);failure=[diagnosed copy];
 #endif
    return failure;
   }uintptr_t update=0;std::memcpy(&update,reinterpret_cast<const void*>(table+0xA0),8);
@@ -158,13 +181,13 @@ NSDictionary *readOnCore(const void*wrapper,const Image&i,const NSDictionary*r,u
  }
  if(!found||!platform)return unavailable(echo(r),@"delegate-chain-depth-limit");
  uintptr_t engine=0;std::memcpy(&engine,reinterpret_cast<const uint8_t*>(platform)+0x250,8);if(!engine||engine%8||engine>UINTPTR_MAX-0x1E8)return unavailable(echo(r),@"engine-shape");
- uintptr_t et=0,eu=0;std::memcpy(&et,reinterpret_cast<const void*>(engine),8);if(et!=i.address(kEngine))return unavailable(echo(r),@"engine-vtable-mismatch");std::memcpy(&eu,reinterpret_cast<const void*>(et+0xA8),8);if(eu!=i.address(kEngineUpdate))return unavailable(echo(r),@"engine-update-mismatch");
- uintptr_t storage=0,session=0;std::memcpy(&storage,reinterpret_cast<const uint8_t*>(engine)+0x1E0,8);if(!storage||storage%8||storage>UINTPTR_MAX-0x38)return unavailable(echo(r),@"session-storage-shape");std::memcpy(&session,reinterpret_cast<const uint8_t*>(storage)+0x30,8);if(!session||session%8||session>UINTPTR_MAX-0x10D0)return unavailable(echo(r),@"session-shape");
- uintptr_t st=0,sid=0,supdate=0;std::memcpy(&st,reinterpret_cast<const void*>(session),8);if(st!=i.address(kSession)||!i.contains(st,0x48,false))return unavailable(echo(r),@"session-vtable-mismatch");std::memcpy(&sid,reinterpret_cast<const void*>(st),8);std::memcpy(&supdate,reinterpret_cast<const void*>(st+0x40),8);if(sid!=i.address(kSessionID)||supdate!=i.address(kSessionUpdate)||!i.contains(sid,4,true)||!i.contains(supdate,sizeof(kSessionUpdateCode),true)||std::memcmp(reinterpret_cast<const void*>(supdate),kSessionUpdateCode,sizeof(kSessionUpdateCode)))return unavailable(echo(r),@"session-method-mismatch");
+ uintptr_t et=0,eu=0;std::memcpy(&et,reinterpret_cast<const void*>(engine),8);if(et!=i.address(ad.engine))return unavailable(echo(r),@"engine-vtable-mismatch");std::memcpy(&eu,reinterpret_cast<const void*>(et+0xA8),8);if(eu!=i.address(ad.engineUpdate))return unavailable(echo(r),@"engine-update-mismatch");
+ uintptr_t storage=0,session=0;std::memcpy(&storage,reinterpret_cast<const uint8_t*>(engine)+0x1E0,8);if(!storage||storage%8||storage>UINTPTR_MAX-0x38)return unavailable(echo(r),@"session-storage-shape");std::memcpy(&session,reinterpret_cast<const uint8_t*>(storage)+0x30,8);if(!session||session%8||session>UINTPTR_MAX-(ad.sessionContextOffset+0x48))return unavailable(echo(r),@"session-shape");
+ uintptr_t st=0,sid=0,supdate=0;std::memcpy(&st,reinterpret_cast<const void*>(session),8);if(st!=i.address(ad.session)||!i.contains(st,0x48,false))return unavailable(echo(r),@"session-vtable-mismatch");std::memcpy(&sid,reinterpret_cast<const void*>(st),8);std::memcpy(&supdate,reinterpret_cast<const void*>(st+0x40),8);if(sid!=i.address(ad.sessionID)||supdate!=i.address(ad.sessionUpdate)||!i.contains(sid,4,true)||!i.contains(supdate,sizeof(kSessionUpdateCode),true)||std::memcmp(reinterpret_cast<const void*>(supdate),kSessionUpdateCode,sizeof(kSessionUpdateCode)))return unavailable(echo(r),@"session-method-mismatch");
  std::string actual=reinterpret_cast<IDGetter>(sid)(reinterpret_cast<const void*>(session));NSData*actualData=[NSData dataWithBytes:actual.data() length:actual.size()];NSData*expectedData=[r[@"sessionID"] dataUsingEncoding:NSUTF8StringEncoding];if(!expectedData||![actualData isEqual:expectedData])return unavailable(echo(r),@"session-mismatch");
- uintptr_t ctx=reinterpret_cast<uintptr_t>(session)+0x1088;const auto&ctxURI=*reinterpret_cast<const std::string*>(ctx);NSData*ctxData=[NSData dataWithBytes:ctxURI.data() length:ctxURI.size()];NSData*wantCtx=[r[@"contextURI"] dataUsingEncoding:NSUTF8StringEncoding];if(!wantCtx||![ctxData isEqual:wantCtx])return unavailable(echo(r),@"context-mismatch");
- uintptr_t getter=i.address(kMetadataGetter);if(!i.contains(getter,sizeof(kMetadataPrologue),true)||std::memcmp(reinterpret_cast<const void*>(getter),kMetadataPrologue,sizeof(kMetadataPrologue)))return unavailable(echo(r),@"metadata-getter-mismatch");
- uintptr_t catalog=i.address(kCatalog);if(!i.contains(catalog,4,true))return unavailable(echo(r),@"catalog-lookup-mismatch");Track key;NSData*uri=[r[@"trackURI"] dataUsingEncoding:NSUTF8StringEncoding],*uid=[r[@"trackUID"] dataUsingEncoding:NSUTF8StringEncoding];if(!uri||!uid||uri.length>1024||uid.length>1024)return unavailable(echo(r),@"track-identity-invalid");key.uri.assign(static_cast<const char*>(uri.bytes),uri.length);key.uid.assign(static_cast<const char*>(uid.bytes),uid.length);
+ uintptr_t ctx=reinterpret_cast<uintptr_t>(session)+ad.sessionContextOffset;const auto&ctxURI=*reinterpret_cast<const std::string*>(ctx);NSData*ctxData=[NSData dataWithBytes:ctxURI.data() length:ctxURI.size()];NSData*wantCtx=[r[@"contextURI"] dataUsingEncoding:NSUTF8StringEncoding];if(!wantCtx||![ctxData isEqual:wantCtx])return unavailable(echo(r),@"context-mismatch");
+ uintptr_t getter=i.address(ad.metadataGetter);if(!i.contains(getter,sizeof(kMetadataPrologue),true)||std::memcmp(reinterpret_cast<const void*>(getter),kMetadataPrologue,sizeof(kMetadataPrologue)))return unavailable(echo(r),@"metadata-getter-mismatch");
+ uintptr_t catalog=i.address(ad.catalog);if(!i.contains(catalog,4,true))return unavailable(echo(r),@"catalog-lookup-mismatch");Track key;NSData*uri=[r[@"trackURI"] dataUsingEncoding:NSUTF8StringEncoding],*uid=[r[@"trackUID"] dataUsingEncoding:NSUTF8StringEncoding];if(!uri||!uid||uri.length>1024||uid.length>1024)return unavailable(echo(r),@"track-identity-invalid");key.uri.assign(static_cast<const char*>(uri.bytes),uri.length);key.uid.assign(static_cast<const char*>(uid.bytes),uid.length);
  const void*context=reinterpret_cast<const void*>(ctx);const Track*record=reinterpret_cast<Lookup>(catalog)(context,&key);
  if(record&&(record->uri!=key.uri||record->uid!=key.uid)){
   NSDictionary*evidence=@{@"lookupFound":@YES,@"requestedURIMatches":@(record->uri==key.uri),
@@ -253,6 +276,7 @@ NSDictionary *SGAutoDJCachedContextReaderTestDelegateChain(const void *wrapper,
     Image testImage;
     testImage.base=imageBase;
     testImage.header=static_cast<const mach_header_64 *>(machHeader);
+    testImage.is924=sg_autodj_profile::kindForHeader(testImage.header)==sg_autodj_profile::Kind::Spotify924;
     testImage.valid=machHeader!=nullptr&&imageBase!=0;
     NSDictionary *result=readOnCore(wrapper,testImage,@{});
     return @{ @"available":result[@"available"]?:@NO,
@@ -273,7 +297,7 @@ NSDictionary *SGAutoDJCachedContextReaderFlagsOnHeldContext(const void *context,
     flags[@"contextURIMatches"]=@YES;
     if(!getter){flags[@"reason"]=@"metadata-getter-mismatch";return [flags copy];}
 #if !SG_NUP_INTEGRATION_TESTING
-    Image i=image();uintptr_t expectedGetter=i.address(kMetadataGetter);
+    Image i=image();uintptr_t expectedGetter=i.address(i.addr().metadataGetter);
     if(!i.valid||reinterpret_cast<uintptr_t>(getter)!=expectedGetter||!i.contains(expectedGetter,sizeof(kMetadataPrologue),true)||
        std::memcmp(reinterpret_cast<const void*>(expectedGetter),kMetadataPrologue,sizeof(kMetadataPrologue))){flags[@"reason"]=@"metadata-getter-mismatch";return [flags copy];}
 #endif
@@ -342,47 +366,81 @@ static void SGAutoDJCachedContextReaderSubmit(NSDictionary*request,SGAutoDJCache
  if(!install(i)){finish(unavailable(base,@"native-image-or-scope-getter-unverified"));return;}
  id scope,adapter;os_unfair_lock_lock(&cacheLock);scope=cachedScope;adapter=cachedAdapter;os_unfair_lock_unlock(&cacheLock);
  if(!scope||!adapter){finish(unavailable(base,@"awaiting-native-scope-getter"));return;}
- if(!method(scope,@selector(scheduler),kSchedulerGetter,i)){finish(unavailable(base,@"scope-scheduler-getter-mismatch"));return;}
+ const auto &ad = i.addr();
+ if(!method(scope,@selector(scheduler),ad.schedulerGetter,i)){finish(unavailable(base,@"scope-scheduler-getter-mismatch"));return;}
  id<SGAutoDJCoreScheduler>scheduler=[scope scheduler];
- if(!method(scheduler,@selector(postBlock:),kPostBlock,i)||!method(scheduler,@selector(isOnSameThread),kSameThread,i)){
+ if(!method(scheduler,@selector(postBlock:),ad.postBlock,i)||!method(scheduler,@selector(isOnSameThread),ad.sameThread,i)){
   finish(unavailable(base,@"core-scheduler-unverified"));return;
  }
  @try {
   [scheduler postBlock:^{
    NSDictionary *answer=@{};
+   auto runWithInterface=[&](uintptr_t interface)->NSDictionary*{
+    uintptr_t secondary=0;if(!interface||interface<8)return unavailable(base,@"invalid-wrapper-owner");
+    std::memcpy(&secondary,reinterpret_cast<const void*>(interface),8);if(secondary!=i.address(ad.secondary))return unavailable(base,@"secondary-vtable-mismatch");
+    const uintptr_t wrapperAddress=interface-8;uintptr_t primary=0;
+    std::memcpy(&primary,reinterpret_cast<const void*>(wrapperAddress),8);
+    if(primary!=i.address(ad.primary))return unavailable(base,@"primary-vtable-mismatch");
+    uintptr_t session=0;NSDictionary *read=readOnCore(reinterpret_cast<const void*>(wrapperAddress),i,r,&session,cleanupFallback,currentControllerFallback,work!=nil);
+    if(!work||![read[@"available"]isEqual:@YES])return read;
+    // The asynchronous deadline may have fired while this task was queued.
+    // Never begin consumer work after timeout, deadline, or control change.
+    if(NSProcessInfo.processInfo.systemUptime>=deadline||SGAutoDJControlEpochRead()!=epoch)
+     return unavailable(base,@"held-core-work-expired-before-admission");
+    if(!workState->admit())
+     return unavailable(base,@"held-core-work-timeout-before-admission");
+    // Recheck after the admission CAS so the native consumer does not begin
+    // with a control epoch that changed concurrently with admission.
+    if(NSProcessInfo.processInfo.systemUptime>=deadline||SGAutoDJControlEpochRead()!=epoch){
+     workState->finish();return unavailable(base,@"held-core-work-expired-after-admission-before-call");
+    }
+    NSDictionary *extra=nil;
+    @try { try { extra=work(wrapperAddress,session); }
+     catch(...){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-exception-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
+     if(![extra isKindOfClass:NSDictionary.class]){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-returned-no-result-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
+     NSMutableDictionary *merged=[read mutableCopy];merged[@"heldCoreWork"]=extra;return [merged copy];
+    } @catch(NSException *exception){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-exception-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
+   };
    if(![scheduler isOnSameThread])answer=unavailable(base,@"not-on-core-thread");
    else if(NSProcessInfo.processInfo.systemUptime>deadline||SGAutoDJControlEpochRead()!=epoch)answer=unavailable(base,@"stale-control-or-deadline");
-   else if(!method(adapter,@selector(localPlaybackView),kWeakGetter,i))answer=unavailable(base,@"weak-getter-mismatch");
+   else if(i.is924){
+    // Spotify 9.2.4 removed -[SPTLocalPlaybackViewImpl localPlaybackView]; obtain
+    // LocalPlaybackView& directly from SPTCoreFullAuthenticatedScope->_fullAuthenticatedScope
+    // (+0x18 -> 0x102B09C74 -> vtable+0x48) while holding `scope` strongly on Core.
+    uintptr_t fullScope=0;
+    std::memcpy(&fullScope,static_cast<const uint8_t*>((__bridge const void*)scope)+0x18,8);
+    const uintptr_t connectGetter=i.address(ad.fullScopeConnectGetter);
+    if(!fullScope||fullScope%8||!i.contains(connectGetter,4,true))answer=unavailable(base,@"native-scope-owner-unavailable");
+    else {
+     using ConnectGetter=void*(*)(void*);
+     void *connectOwner=reinterpret_cast<ConnectGetter>(connectGetter)(reinterpret_cast<void*>(fullScope));
+     uintptr_t vt=0,viewFn=0;
+     if(!connectOwner||reinterpret_cast<uintptr_t>(connectOwner)%8||
+        !heldCurrentRead(reinterpret_cast<uintptr_t>(connectOwner),&vt,8)||!i.contains(vt,0x50,false)||
+        !heldCurrentRead(vt+0x48,&viewFn,8)||!i.contains(viewFn,4,true)){
+      answer=unavailable(base,@"native-connect-owner-unverified");
+     } else {
+      using ViewGetter=void*(*)(void*);
+      void *interfacePtr=reinterpret_cast<ViewGetter>(viewFn)(connectOwner);
+      const uintptr_t interface=reinterpret_cast<uintptr_t>(interfacePtr);
+      answer=runWithInterface(interface);
+      const bool completedBeforeTimeout=workState->finish();
+      dispatch_async(dispatch_get_main_queue(),^{
+       (void)scope;
+       if(!completedBeforeTimeout)return;
+       deliver(answer);
+      });
+      return;
+     }
+    }
+   } else if(!method(adapter,@selector(localPlaybackView),ad.weakGetter,i))answer=unavailable(base,@"weak-getter-mismatch");
    else {
     auto weak=[adapter localPlaybackView];auto owner=weak.lock();
     if(!owner)answer=unavailable(base,@"native-owner-expired");
     else {
      const uintptr_t interface=reinterpret_cast<uintptr_t>(owner.get());
      answer=SGAutoDJCachedContextReaderWithHeldOwner(owner,[&](const void *held)->NSDictionary*{
-      uintptr_t secondary=0;if(!interface||interface<8)return unavailable(base,@"invalid-wrapper-owner");
-      std::memcpy(&secondary,held,8);if(secondary!=i.address(kSecondary))return unavailable(base,@"secondary-vtable-mismatch");
-      const uintptr_t wrapperAddress=interface-8;uintptr_t primary=0;
-      std::memcpy(&primary,reinterpret_cast<const void*>(wrapperAddress),8);
-      if(primary!=i.address(kPrimary))return unavailable(base,@"primary-vtable-mismatch");
-      uintptr_t session=0;NSDictionary *read=readOnCore(reinterpret_cast<const void*>(wrapperAddress),i,r,&session,cleanupFallback,currentControllerFallback,work!=nil);
-      if(!work||![read[@"available"]isEqual:@YES])return read;
-      // The asynchronous deadline may have fired while this task was queued.
-      // Never begin consumer work after timeout, deadline, or control change.
-      if(NSProcessInfo.processInfo.systemUptime>=deadline||SGAutoDJControlEpochRead()!=epoch)
-       return unavailable(base,@"held-core-work-expired-before-admission");
-      if(!workState->admit())
-       return unavailable(base,@"held-core-work-timeout-before-admission");
-      // Recheck after the admission CAS so the native consumer does not begin
-      // with a control epoch that changed concurrently with admission.
-      if(NSProcessInfo.processInfo.systemUptime>=deadline||SGAutoDJControlEpochRead()!=epoch){
-       workState->finish();return unavailable(base,@"held-core-work-expired-after-admission-before-call");
-      }
-      NSDictionary *extra=nil;
-      @try { try { extra=work(wrapperAddress,session); }
-       catch(...){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-exception-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
-       if(![extra isKindOfClass:NSDictionary.class]){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-returned-no-result-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
-       NSMutableDictionary *merged=[read mutableCopy];merged[@"heldCoreWork"]=extra;return [merged copy];
-      } @catch(NSException *exception){NSMutableDictionary *unknown=[unavailable(base,@"held-core-work-exception-outcome-unknown")mutableCopy];unknown[@"heldCoreWorkAdmitted"]=@YES;unknown[@"acceptanceUnknown"]=@YES;unknown[@"retryAllowed"]=@NO;return [unknown copy];}
+      return runWithInterface(reinterpret_cast<uintptr_t>(held));
      });
      // Finish on Core, before Main queue latency can turn a completed operation
      // into a spurious in-flight timeout. A timeout that already won remains

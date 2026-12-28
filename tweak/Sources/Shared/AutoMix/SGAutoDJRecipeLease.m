@@ -123,6 +123,21 @@ static BOOL Clean(NSDictionary *track) { return track && !track[@"metadata"][Tra
     SGRecipeEntry *entry=key ? _owned[key] : nil;
     return entry && entry.acknowledged && entry.observed && !entry.token && !entry.previousExpected;
 }
+- (BOOL)canReleaseUnappliedOutgoing:(NSDictionary *)track {
+    NSArray *key=Identity(track);
+    if (!_valid || !_enabled || !key || [_restorationProtected containsObject:key]) return NO;
+    SGRecipeEntry *e=_owned[key];
+    if (!e || !e.acknowledged || e.observed || e.token || e.restoring || e.seenExpected || e.previousExpected || e.baseline!=NSNull.null) return NO;
+    return YES;
+}
+- (BOOL)releaseUnappliedOutgoing:(NSDictionary *)track {
+    if (![self canReleaseUnappliedOutgoing:track]) return NO;
+    NSArray *key=Identity(track);
+    [_owned removeObjectForKey:key];
+    [_order removeObject:key];
+    ++_relinquished;
+    return YES;
+}
 - (BOOL)retireRemovedTrack:(NSDictionary *)track {
     NSArray *key=Identity(track);
     if (!_valid || !_enabled || !key || _operations.count ||
