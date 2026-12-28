@@ -198,11 +198,12 @@ static const NSInteger kPlayed = -1;
     [self addSubview:_control];
     return self;
 }
-- (CGSize)sizeThatFits:(CGSize)size { return CGSizeMake(_control.bounds.size.width, 44); }
+- (CGSize)sizeThatFits:(CGSize)size { return CGSizeMake(_control.bounds.size.width + 8, 44); }
 // On the title's line, whose margins are 12 and 6.
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _control.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds) + 3);
+    CGFloat inset = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 4 : -4;
+    _control.center = CGPointMake(CGRectGetMidX(self.bounds) + inset, CGRectGetMidY(self.bounds) + 3);
 }
 // A touch beside the switch is given to the part of it that takes touches, which is not the UISwitch itself.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -228,7 +229,6 @@ static const NSInteger kPlayed = -1;
     BOOL _asking, _scrolled;
     BOOL _placing;                                            // the list moves by this view's hand
     SGAutoplay _autoplay;                                     // Spotify's setting as it is shown, unavailable for an episode
-    BOOL _autoplayWasOff;                                     // since the list opened: its heading stays under the finger
     __weak UISwitch *_switch;
     CGFloat _height;                                          // of all rows, as it was measured last
     CGFloat _next;                                            // where what comes begins, down the list
@@ -518,7 +518,6 @@ static const NSInteger kPlayed = -1;
     }
     SGAutoplay shown = _autoplay;
     _autoplay = [self autoplayHere];
-    if (_autoplay == SGAutoplayOff) _autoplayWasOff = YES;
     BOOL comes = NO;
     for (NSInteger part = SGQueuePartQueued; part < SGQueuePartHidden; part++) {
         NSMutableArray<NSString *> *keys = [NSMutableArray array];
@@ -528,13 +527,25 @@ static const NSInteger kPlayed = -1;
             [keys addObject:entry.key];
         }
         if (keys.count) comes = YES;
-        // Without its switch there would be no way back from off.
-        else if (part != SGQueuePartAutoplay || !_autoplayWasOff || _autoplay == SGAutoplayUnavailable) continue;
+        // The setting stays reachable even when Spotify returns no recommendations.
+        else if (part != SGQueuePartAutoplay || _autoplay == SGAutoplayUnavailable) continue;
         [snapshot appendSectionsWithIdentifiers:@[@(part)]];
         [snapshot appendItemsWithIdentifiers:keys];
     }
     NSDictionary<NSString *, SPTPlayerTrack *> *old = _tracks;
     _tracks = tracks;
+    if (!comes) {
+        NSString *message = SGL(@"Nothing plays after this");
+        if (_autoplay == SGAutoplayOn) {
+            NSUInteger hidden = 0;
+            for (SGQueueEntry *entry in _editor.entries)
+                if (entry.part == SGQueuePartHidden && [SGURIString(entry.track.URI) hasPrefix:@"spotify:track:"]) hidden++;
+            message = hidden ? @"Autoplay is on. Only hidden tracks are queued." : @"Autoplay is on. No songs queued yet.";
+        } else if (_autoplay == SGAutoplayUnavailable && [SGURIString(SGPlayerState().track.URI) hasPrefix:@"spotify:track:"]) {
+            message = SGAutoplayAccountReady() ? @"Personalized recommendations are off." : @"Autoplay status unavailable. Waiting for Spotify.";
+        }
+        _empty.text = message;
+    }
     _empty.hidden = comes;
     NSDiffableDataSourceSnapshot<NSNumber *, NSString *> *before = _source.snapshot;
     BOOL same = [before.sectionIdentifiers isEqualToArray:snapshot.sectionIdentifiers];

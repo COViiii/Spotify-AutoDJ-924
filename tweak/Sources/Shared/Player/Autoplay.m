@@ -11,8 +11,10 @@ static BOOL isOn(NSString *key) {
     return !value.length || value.boolValue;
 }
 
+BOOL SGAutoplayAccountReady(void) { return SGProductState() != nil; }
+
 SGAutoplay SGAutoplayNow(void) {
-    if (!SGProductState() || !isOn(kPersonalized)) return SGAutoplayUnavailable;
+    if (!SGAutoplayAccountReady() || !isOn(kPersonalized)) return SGAutoplayUnavailable;
     return isOn(kAutoplay) ? SGAutoplayOn : SGAutoplayOff;
 }
 

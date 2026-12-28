@@ -14,6 +14,7 @@ typedef NS_ENUM(NSInteger, SGAutoplayChange) {
     SGAutoplaySaved,
 };
 
+BOOL SGAutoplayAccountReady(void);
 SGAutoplay SGAutoplayNow(void);
 // Only for a tap of the listener's: it sends the change to the account. Main thread. `done` comes there too, once, or not at
 // all when a later tap took its place or Spotify drops the request, as at a sign out.

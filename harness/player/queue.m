@@ -759,7 +759,23 @@ void SGRHarnessRunAutoplay(UIWindow *window) {
         opened();
     });
     then(1.5, ^{
-        check(!autoplayHeading(window), @"on with no songs, no heading");
+        check(autoplayHeading(window) && autoplaySwitch(window).on, @"on with no songs, switch stays available");
+        check(label(@"Autoplay is on. No songs queued yet.") && !label(@"Autoplay is on. No songs queued yet.").hidden, @"empty autoplay status");
+        SPTPlayerTrack *hidden = track(@"Hidden", @"Artist", @"autoplay", 80);
+        [hidden setValue:@{@"hidden": @"true"} forKey:@"metadata"];
+        queue.nextTracks = @[hidden];
+        sg_player.held = queue;
+        [sg_player report];
+    });
+    then(1, ^{
+        check(label(@"Autoplay is on. Only hidden tracks are queued.") && !label(@"Autoplay is on. Only hidden tracks are queued.").hidden, @"hidden tracks are distinguished from an empty queue");
+        queue.nextTracks = @[];
+        sg_player.held = queue;
+        [sg_player report];
+        [sg_account set:@"0" for:@"user_access_personalized_recs"];
+    });
+    then(1, ^{
+        check(!autoplaySwitch(window) && label(@"Personalized recommendations are off."), @"no recommendations diagnostic");
         opened();
     });
     then(1.5, ^{

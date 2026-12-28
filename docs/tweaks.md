@@ -1345,7 +1345,7 @@ Redesigned:
                   and writes nothing when that no longer begins with the songs shown (harness/queue-edit). The view is made as it opens and
                   let go as it closes. The switch at the end of the Autoplay heading (Shared/Player/Autoplay.h) is Spotify's own setting, the product
                   state's `autoplay`, which belongs to the account: only a tap writes it, Spotify's method sends it, and the view hears of a change
-                  from Spotify's observer. While it is off, and until the list closes after it was, the heading stays without songs, and songs Spotify still has in its queue stay shown. It is
+                  from Spotify's observer. The heading stays available even when the queue is empty. The empty view distinguishes a missing recommendation from hidden tracks. It is
                   gone while personalized recommendations are off (`user_access_personalized_recs`), as Spotify disables its own, and for an episode.
                   An episode's transcript (Transcript_ReadAlongImpl.ReadAlongContentLayerCell, recorded on 9.1.90) is in the
                   cover's place with no cover anywhere, so the thumbnail fades in where it stands. With Spotify's DJ or Vitrine DJ, in a Jam and in landscape the button opens Spotify's page.

@@ -55,7 +55,7 @@ come late, out of order, or not at all.
   with the thumbnail and the title where a song's stand, and give the transcript back. An episode has its show under its name
   and Go to Show in its menu, also one that Spotify gives as an address alone. The log ends as that of `queue` does.
 - `autoplay` is the switch at the end of that queue's Autoplay heading, over a made-up product state: a tap writes Spotify's
-  setting once, songs Spotify still has stay in the list, the heading stays without songs while the setting is off, a change
+  setting once, songs Spotify still has stay in the list, the heading stays without songs in both switch positions, a change
   from elsewhere is followed, a write that changes nothing or that the account does not take says so, and there is no switch
   without personalized recommendations, for an episode or before the account is known. The log ends as that of `queue` does.
   `HARNESS_AUTOPLAY=on`, `off`, `empty` or `full` leaves the list open for a picture instead.
