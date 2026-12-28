@@ -26,6 +26,9 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/vitrine-sdk.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 WARNINGS=$(sed -n 's/^SG_WARNINGS := //p' tweak/Makefile)
 [ -n "$WARNINGS" ] || { echo "sdk: no SG_WARNINGS in tweak/Makefile" >&2; exit 1; }
+# Check the same driver configuration as the shipped module. Driver diagnostics require
+# the private probe headers and can be checked separately with SG_DRIVER=1.
+export SG_DRIVER="${SG_DRIVER:-0}"
 export SDK26 WORK WARNINGS
 
 # The flags of tweak/Makefile and Theos that decide what compiles. The two __ names keep out headers of the Mac's that
@@ -46,7 +49,7 @@ check() {
         -D__AEREGISTRY__ -D__DATETIMEUTILS__ -fobjc-arc -Wall -Werror $WARNINGS \
         -Wnullable-to-nonnull-conversion -Wno-error=nullable-to-nonnull-conversion -ferror-limit=0 -fno-color-diagnostics -fno-caret-diagnostics \
         -Itweak/Sources -I"$(dirname "$file")" -F"$THEOS/vendor/lib" -I"$THEOS/include" -I"$THEOS/vendor/include" \
-        -DSG_VERSION='"0"' -DSG_DRIVER=1 ${extra[@]+"${extra[@]}"} "$source" > "$WORK/$name.log" 2>&1 && return
+        -DSG_VERSION='"0"' -DSG_DRIVER="$SG_DRIVER" ${extra[@]+"${extra[@]}"} "$source" > "$WORK/$name.log" 2>&1 && return
     grep -q 'error:' "$WORK/$name.log" || { cat "$WORK/$name.log"; return 1; }   # clang itself fell over
     grep 'error:.*not available on macCatalyst' "$WORK/$name.log" | sed 's/^/not counted, Catalyst only: /'
     ! grep 'error:' "$WORK/$name.log" | grep -v 'not available on macCatalyst'

@@ -1,0 +1,16 @@
+name: Work on AutoDJ together
+description: Suggest a small project we can try together.
+title: "[Collab] "
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to improve?
+      description: A DJ technique, a tricky pair of tracks, an interface idea or a device test are all welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: What could we try first?
+      description: We can talk here. Please keep personal contact details and private files out of public issues.

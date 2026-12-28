@@ -1,0 +1,31 @@
+name: AutoDJ listening notes
+description: Tell me about a great transition or one that needs work.
+title: "[AutoDJ] "
+body:
+  - type: input
+    id: pair
+    attributes:
+      label: Which two songs, in order?
+      description: Include the artists and versions. Public track links work too.
+      placeholder: First track → Second track
+    validations:
+      required: true
+  - type: textarea
+    id: heard
+    attributes:
+      label: What caught your ear?
+      description: Describe the moment. A timestamp or the name of the effect helps.
+      placeholder: The bass landed perfectly, but the first vocal was still playing when the next verse came in.
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Style, overlap and queue
+      description: Include whether you changed the queue before the transition.
+      placeholder: Smart AutoDJ, Automatic, Long overlap, Club, playlist
+  - type: input
+    id: setup
+    attributes:
+      label: Device, iOS version, Covi build and audio output
+      description: Leave out account details, device IDs and signing information.

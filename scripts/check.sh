@@ -18,7 +18,11 @@ python3 scripts/check-change.py || status=1
 python3 scripts/tests/check-mistakes-test.py && echo "tests: scripts/tests/check-mistakes-test.py passed" || status=1
 python3 scripts/tests/check-nullable-test.py && echo "tests: scripts/tests/check-nullable-test.py passed" || status=1
 python3 harness/lossless/anchor.py --selftest || status=1
-python3 scripts/tests/merge-gate.py || status=1
+if [ -f .claude/settings.json ]; then
+    python3 scripts/tests/merge-gate.py || status=1
+else
+    echo "No upstream Claude merge hook installed in this fork. Skipping its integration test."
+fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/vitrine-check.XXXXXX") || exit 1
 trap 'rm -rf "$out"' EXIT
