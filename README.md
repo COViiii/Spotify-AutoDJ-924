@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="docs/covi/Covi-Spotify.png" width="100%" alt="Covi Spotify on iPhone with Now Playing, full-screen synced lyrics and the queue">
+  <a href="docs/covi/covi-menu.png"><img src="docs/covi/covi-menu.png" width="30%" alt="Covi Spotify menu"></a>
+  &nbsp; <a href="docs/covi/covi-autodj.png"><img src="docs/covi/covi-autodj.png" width="30%" alt="Smart AutoDJ and Club settings"></a>
+  &nbsp; <a href="docs/covi/covi-advanced.png"><img src="docs/covi/covi-advanced.png" width="30%" alt="Transition preferences, recent mixes and feedback"></a>
 </p>
 
 <p align="center">
@@ -18,13 +20,11 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, brought in the Ultra karaoke model and AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**New in 30.1** · AutoDJ has no Premium requirement in Covi. Sign in with Free or Premium. Spotify still decides what your account can play, and some pairs may play without a transition. I’d especially love feedback from Free listeners. Live Free playback still needs testing.
+**New in 30.1** · Covi removed its Premium check for AutoDJ. **You still need to sign in.** Opening tracks while signed out brings up Spotify’s login prompt. Spotify still decides what your account can play, and some pairs may play without a transition. I’d especially love feedback from Free listeners. Live Free playback still needs testing.
 
 ## Inside the app
 
-[Now Playing](docs/covi/player.png) · [Lyrics with controls](docs/covi/lyrics-controls.png) · [Full-screen lyrics](docs/covi/lyrics.png) · [Queue](docs/covi/queue.png)
-
-The player images above are simulator previews of the redesigned player using a sample track, original lyrics and a sample queue. The settings below were captured in the running Covi app. Open any image for the full-size view.
+These screenshots show the actual settings in Covi Spotify 30.1 on an iPhone simulator. Open any image for the full-size view.
 
 <p align="center">
   <a href="docs/covi/appearance.png"><img src="docs/covi/appearance.png" width="30%" alt="Appearance settings with fonts and custom accent colors"></a>
@@ -83,8 +83,6 @@ The player images above are simulator previews of the redesigned player using a 
 </details>
 
 ## Smart AutoDJ
-
-[![Covi menu and Smart AutoDJ settings on iPhone](docs/covi/Covi-Spotify-AutoDJ.png)](docs/covi/Covi-AutoDJ-demo.mp4)
 
 [Watch the 13-second menu demo](docs/covi/Covi-AutoDJ-demo.mp4) · [Covi menu](docs/covi/covi-menu.png) · [Mix settings](docs/covi/covi-autodj.png) · [Advanced controls](docs/covi/covi-advanced.png)
 
