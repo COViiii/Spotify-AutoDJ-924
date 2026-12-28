@@ -204,7 +204,70 @@ static void checkClubWitnessWait(void) {
     }
 }
 
+// Vitrine DJ owns the session and set. Test the production duration reader and
+// planner with its actual UID format, a native context queue and no B/C scheduling.
+static void checkVitrinePair(void) {
+    Fixture *f=automaticFixture();
+    NSString *context=@"spotify:internal:vitrine-dj:2AA331C8-B610-45AA-B95F-88130BE5898C";
+    [f.state removeObjectForKey:@"fixtureSourceBounds"];
+    [f.runtime setCurrentRecipeRefreshSubmitter:^(NSDictionary *candidate, SGAutoDJCurrentRefreshCompletion completion) {
+        (void)candidate; (void)completion;
+    }];
+    f.state[@"contextURI"]=context;
+    f.state[@"uid"]=[context stringByAppendingString:@":932DCA95-182F-4D96-94D6-605EAF55E2A3"];
+    f.state[@"nextUID"]=[context stringByAppendingString:@":25EDE4C3-EA11-4B4F-B06B-2B24420A51B8"];
+    f.state[@"currentPairOnly"]=@YES;
+    f.state[@"entryRequiresOrderedProof"]=@YES;
+    f.state[@"vitrineDJPair"]=@YES;
+    f.state[@"prefetchUpcomingTracks"]=@NO;
+    f.state[@"clubOrderEnabled"]=@NO;
+    f.state[@"futureIdentities"]=@[];
+    f.state[@"position"]=@2;
+    f.state[@"contextMetadata"]=@{@"context_description":@"Vitrine DJ"};
+    f.state[@"metadata"]=@{@"context_uri":context};
+    f.state[@"nextMetadata"]=@{@"context_uri":context};
+    NSString *a=f.state[@"uri"], *b=f.state[@"nextURI"];
+    NSMutableData *wire=NSMutableData.data;
+    integer(wire,1,7);
+    bytes(wire,2,automaticProvidedBy(a,f.state[@"uid"],f.state[@"metadata"],@"context"));
+    bytes(wire,3,automaticProvidedBy(b,f.state[@"nextUID"],f.state[@"nextMetadata"],@"context"));
+    NSMutableDictionary *w=[SGAutoDJOrderedQueueDecode(wire,a,f.state[@"uid"],NULL) mutableCopy];
+    w[@"boundIdentity"]=@[f.state[@"sessionID"],context,f.state[@"playbackID"],a,f.state[@"uid"],f.state[@"controlRevision"]];
+    w[@"acceptedGeneration"]=@7; w[@"receivedAt"]=@(f.now);
+    f.state[@"orderedQueueWitness"]=w;
+    check([SGAutoDJOrderedCurrentPairAdmission(w,f.state,f.now)[@"allowed"] boolValue],"adjacent DJ song occurrences with context providers");
+    SGAutoDJSourceDurationProbe *probe=[[SGAutoDJSourceDurationProbe alloc] initWithSnapshot:^{return [f snapshot];}
+        clock:^double{return f.now;} request:^NSData *(NSArray *uris) {
+        check([uris isEqual:@[a,b]],"DJ durations are requested for the exact visible pair");
+        return [NSData dataWithBytes:"x" length:1];
+    }];
+    [probe setTransport:f.transport]; [probe observeAutomatically]; [probe tick];
+    check([probe.status[@"pending"] boolValue],"DJ context is eligible for duration lookup");
+    if (!f.transport.fetchCalls.count) return;
+    futureRespond(f,f.transport.fetchCalls.lastObject,durationDataForURIs(@[a,b]));
+    NSDictionary *live=[probe augmentSnapshot:[f snapshot]];
+    NSDictionary *bounds=SGAutoDJVerifiedSourceBounds(live,f.now);
+    check(bounds!=nil,"verified DJ durations accepted");
+    if (!bounds) return;
+    NSMutableDictionary *stale=[live mutableCopy]; stale[@"nextUID"]=@"inserted";
+    check(!SGAutoDJVerifiedSourceBounds(stale,f.now),"changed DJ occurrence invalidates durations");
+    check(!SGAutoDJVerifiedSourceBounds(live,f.now+31),"expired DJ durations cannot be reused");
+    f.state[@"sourceDurationBounds"]=bounds;
+    f.state[@"sourceDurationToken"]=live[@"sourceDurationToken"];
+    f.state[@"nativeSourceBounds"]=bounds;
+    [f.runtime tick];
+    check(f.transport.fetchCalls.count==2,"ordinary DJ set reaches mixability service");
+    if (f.transport.fetchCalls.count==2) {
+        fetchReplyAt(f,1,mixabilityForPair(1,1,a,b));
+        check(waitFor(^BOOL{ for(Call *c in f.transport.calls) if([c.method isEqual:@"GetComputedTransitions"])return YES;return NO;}),
+            "DJ set reaches transition analysis");
+    }
+    for(Call *c in f.transport.calls)
+        check(![c.method isEqual:@"SetQueue"]&&![c.method isEqual:@"Seek"]&&![c.method isEqual:@"Play"],"analysis preserves the DJ queue and playback position");
+}
+
 int main(void) { @autoreleasepool {
+    checkVitrinePair();
     checkClubOrderedReader();
     checkClubWitnessWait();
     Fixture *f=clubFixture();

@@ -180,7 +180,7 @@ static UIView *separator(void) {
     BOOL update = self.update, supported = !self.missing;
     long long paused = _store.pausedBytes, others = _store.otherBytes;
     BOOL failed = state == SGModelMissing && _store.error != nil;
-    BOOL removable = !_store.bundled && (_store.state == SGModelReady || update || paused > 0);
+    BOOL removable = _store.state == SGModelReady || update || paused > 0;
 
     // A download that brings a part of the choice says that part's size.
     NSString *size = state == SGModelDownloading ? _store.downloadText : _store.sizeText, *status = size;
@@ -192,7 +192,7 @@ static UIView *separator(void) {
 
     NSString *title, *symbol;
     if (state == SGModelReady) {
-        title = _store.bundled ? @"Built in" : @"Downloaded";
+        title = @"Downloaded";
         symbol = @"checkmark";
     } else if (state == SGModelDownloading) {
         BOOL cellular = _store.waiting && !_store.overCellular;

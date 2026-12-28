@@ -29,7 +29,7 @@ typedef struct {
 
 // NO until Spotify has read its user's settings, a few seconds into the launch (SGSpotifyPreferences).
 BOOL SGTransitionSettingsRead(SGTransitionSettings *settings);
-// What was last read of them, for a page that asks every second: nothing waits, and they are read again.
+// Cached when Spotify loads its preferences and after every change. Playback callbacks never wait on Core.
 BOOL SGTransitionSettingsKept(SGTransitionSettings *settings);
 BOOL SGTransitionSettingsWrite(SGTransitionSettings settings);
 

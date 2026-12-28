@@ -9,6 +9,7 @@
 #import "Redesigned/Lyrics/LyricsLook.h"
 #import "App/ModSearchPage.h"
 #import "App/Pages.h"
+#import "Shared/AutoMix/AutoMix.h"
 #import "Settings/SGPageStyle.h"
 #import "Redesigned/Library/Library.h"
 #import "Redesigned/Navbar/Navbar.h"
@@ -63,9 +64,11 @@ NSArray<NSDictionary *> *SGBlockedSongs(void) { return @[]; }
 // How often the values beside the chevrons were asked for (main.m's `ticks`).
 NSUInteger SGHarnessReads;
 NSString *SGDSPSummary(void) { SGHarnessReads++; return @"Off"; }
+SGAutoMixStyle SGAutoMixCurrentStyle(void) { return SGAutoMixBeatMatched; }
 NSString *SGAutoMixSummary(void) { SGHarnessReads++; return @"Off"; }
 NSString *SGSingSummary(void) { SGHarnessReads++; return @"Off"; }
 UIViewController *SGStageSettingsPage(BOOL linksToKaraoke) { return blank(@"SGStageSettingsPage"); }
+BOOL SGSingBlocksAutoDJ(void) { return NO; }
 BOOL SGSingOSSupported(void) { return YES; }
 BOOL SGStageOn(void) { return NO; }
 NSString *SGVibrationsSummary(void) { SGHarnessReads++; return @"Off"; }
@@ -136,6 +139,8 @@ CGRect SGRNowPlayingRowIn(UIView *host) {
 // Neither Spotify's card nor a minimized tab bar there.
 CGRect SGNowPlayingCardFrameIn(UIView *host) { return CGRectNull; }
 CGRect SGRTabBarMinimizedRow(UIView *host) { return CGRectNull; }
+void SGRTintBarGlass(UIView *pane) {}
+BOOL SGRUIKitTabBarOn(void) { return NO; }
 
 // Shared/Gestures/TapActionsSettings.m, a page like those above, and the two tab bars its row lists: no bar runs here.
 UIViewController *SGTapActionsSettingsPage(NSArray<NSDictionary *> *tabs, void (^changed)(void)) { return blank(@"SGTapActionsSettingsPage"); }

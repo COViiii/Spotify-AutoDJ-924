@@ -339,6 +339,8 @@ SGModRow *SGRLyricsHideRow(void) {
 UIViewController *SGRPlayerSettingsPage(NSArray *beforeControls, id onPlayer, NSArray *more) {
     SGModRow *lowData = SGOptionRow(@"Download in Low Data Mode", @"Up to about 7 MB a song", SGKeyMotionLowData);
     lowData.visible = ^BOOL { return SGRPlayerBackground() == SGRPlayerBackgroundAnimated; };
+    SGModRow *showSource = SGOptionRow(@"Show source", nil, SGRKeyPlayerShowSource);
+    showSource.changed = ^(BOOL on) { SGRPlayerSourceChanged(); };
     SGModRow *sources = SGMotionSourcesRow();
     sources.visible = lowData.visible;
 
@@ -399,7 +401,8 @@ UIViewController *SGRPlayerSettingsPage(NSArray *beforeControls, id onPlayer, NS
         SGNotedSection(@"Controls", @[choruses,
                                       SGSwitchRow(@"Queue in the player", @"The queue button shows it in place of the cover", SGRKeyPlayerQueue),
                                       SGOptionRow(@"Streaming quality under the progress bar", nil, SGRKeyPlayerQuality),
-                                      SGNeedsRestart(SGSwitchRow(@"Lyrics line", @"The words as they are sung, over the progress bar", SGRKeyPlayerLyricLine)),
+                                      SGAppliesAtOnce(showSource),
+                                      SGNeedsRestart(SGOptionRow(@"Lyrics line", @"The words as they are sung, over the progress bar", SGRKeyPlayerLyricLine)),
                                       SGNeedsRestart(SGFormerly(SGSwitchRow(@"Volume slider", @"Under the controls, for the device that is playing", SGRKeyPlayerVolume), @"Volume")),
                                       SGNeedsRestart(SGFormerly(SGOptionRow(@"Buttons in the cover's color", @"Like, shuffle, repeat, device and queue", SGRKeyPlayerFollowsCover), @"Follow the cover")),
                                       litDevice, deviceName,

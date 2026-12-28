@@ -525,6 +525,25 @@ static void fresh(void) {
 // The first set plays, and the second is ready.
 static void started(void) { fresh(); [sShow start:NO]; live(15); }
 
+static void checkAutoDJ(void) {
+    started();
+    CHECK([sShow canMixFrom:@"s1a" to:@"s1b" inContext:sContext], "AutoDJ can use adjacent songs after the voice finishes");
+    CHECK(![sShow canMixFrom:@"s1a" to:@"s1c" inContext:sContext], "AutoDJ never skips a song in the set");
+    CHECK(![sShow canMixFrom:@"s1a" to:@"s2a" inContext:sContext], "AutoDJ never crosses into another set");
+    CHECK(![sShow canMixFrom:@"s1a" to:@"s1b" inContext:@"different"], "a different queue cannot borrow the set");
+    sAccount = @"another";
+    CHECK(![sShow canMixFrom:@"s1a" to:@"s1b" inContext:sContext], "a different account cannot borrow the set");
+    sAccount = @"me";
+    [sShow start:NO]; live(1.5);
+    CHECK(sShow.talks && ![sShow canMixFrom:sSong to:sQueue.firstObject inContext:sContext], "AutoDJ leaves announcements alone");
+    fresh(); sLate = @{@"s1b": @40}; [sShow start:NO]; live(15);
+    CHECK(![sShow canMixFrom:@"s1a" to:@"s1b" inContext:sContext], "AutoDJ waits when the next intro is to be skipped");
+    sNear = NO;
+    CHECK([sShow canMixFrom:@"s1a" to:@"s1b" inContext:sContext], "turning intro skips off restores the ordinary transition");
+    sNear = YES; skip(); live(5);
+    CHECK([sShow heard:sPosition] < sPosition && ![sShow canMixFrom:@"s1b" to:@"s1c" inContext:sContext], "no transitions on a clock adjusted for a skipped intro");
+}
+
 static void checkShow(void) {
     printf("A session:\n");
     double place = 0, from;
@@ -1144,6 +1163,7 @@ int DJTalkChecks(void) {
     printf("The same with an output that flags its silence:\n");
     sFlagged = YES;
     checkTalks();
+    checkAutoDJ();
     checkShow();
     checkEnds();
     checkLeads();

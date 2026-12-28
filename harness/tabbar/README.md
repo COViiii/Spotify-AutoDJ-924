@@ -86,7 +86,7 @@ and the bar expanded.
 that, back up with a finger stopping the list, and four turns 0.15 s apart. `nested` minimizes the bar from
 inside a property animator left paused a third of the way (as a header that follows the scroll keeps one)
 and expands it inside a 3 s animation block. Each check says whether the bar and the card agree (the
-circle 21 pt in and the card in its row, or the whole platter and the card above it), what the screen
+48 pt circle 28 pt in on compact bars or 62 pt circle 21 pt in on regular bars, and the card in its row, or the whole platter and the card above it), what the screen
 shows, how many animations are left, and IN STEP or OUT OF STEP. 2026-10-06, iPhone 17 Pro on iOS 27.0,
 before the fix: `nested` stopped with the circle at x 107 on its way along the row and the card 22 of its
 67 pt down, 50 animations held, the phone's screenshot of a bar left half minimized; the expand took

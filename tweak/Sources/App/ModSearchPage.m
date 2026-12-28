@@ -5,6 +5,7 @@
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Navbar/Navbar.h"
+#import "Redesigned/Navbar/TabBarColor.h"
 #import "Native/NowPlayingBar/NowPlayingBar.h"
 
 static const CGFloat kBarHeight = 48, kBarGap = 8, kCloseGap = 10, kBarWidest = 480;
@@ -77,8 +78,9 @@ static NSString *const kSettingsSearchHistory = @"spotifyglass.settingsSearch.vi
 static void dress(UIView *host, const void *pane, const void *dim) {
     CGFloat radius = kBarHeight / 2;
     UIView *glass = SGGlassFor(host, pane);
-    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    glass.frame = host.bounds;
+    if (SGRedesignedUI()) SGRTintBarGlass(glass);
+    if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (!CGRectEqualToRect(glass.frame, host.bounds)) glass.frame = host.bounds;
     SGShapeGlass(glass, radius, YES);
     // The approximated glass below iOS 26 is thinner than Search's own field, and does not go solid by itself.
     if (SGBelowiOS26()) {
@@ -414,7 +416,15 @@ static SGModSearchEntry *renamedEntry(NSArray<SGModSearchEntry *> *catalog, NSAr
 // Inside the player's animation, on its way into the minimized tab bar's row or back.
 - (void)playerBarMoved {
     if (!_bar.window || !self.tableView.window) return;
-    SGBarBottomInsetForView(self.tableView, &_floatingRoom);
+    // UIKit moves the mini player within the same page inset. Use the last
+    // layout's measurement while it slides, without walking every view in the
+    // window for every step. Safe-area and size changes remeasure in layout.
+    if (SGRedesignedUI() && SGRUIKitTabBarOn() && SGPlayerBarDrop && _barsRoom > 0 &&
+        self.tableView.traitCollection.verticalSizeClass != UIUserInterfaceSizeClassCompact) {
+        _floatingRoom = MAX(0, _barsRoom - MAX(0, SGPlayerBarDrop()));
+    } else {
+        SGBarBottomInsetForView(self.tableView, &_floatingRoom);
+    }
     [self placeSearch];
     [_bar layoutIfNeeded];
 }

@@ -86,9 +86,6 @@ typedef struct {
 // The vocals of kSGSingWindowFrames frames of stereo; NO and `error` when the model failed.
 - (BOOL)separateLeft:(const float *)left right:(const float *)right vocalsLeft:(float *)vocalsLeft
          vocalsRight:(float *)vocalsRight error:(NSError **)error;
-// Ultra has a second, filtered vocal stem for the top end of the Vocals only slider.
-@property (nonatomic) BOOL isolateSolo;
-- (void)soloLeft:(float *)left right:(float *)right rawLeft:(const float *)rawL rawRight:(const float *)rawR;
 // Another stem of the window last separated: 1 the drums, 2 the bass.
 - (void)readStem:(int)stem left:(float *)left right:(float *)right;
 @end

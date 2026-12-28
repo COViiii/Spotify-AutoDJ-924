@@ -712,6 +712,17 @@ NSData *SGDJResampled(NSData *samples, double from, double to) {
 
 #pragma mark - A long intro
 
+- (BOOL)canMixFrom:(NSString *)song to:(NSString *)next inContext:(NSString *)context {
+    if (!_now.mine || _now.queued || ![_now.context isEqualToString:context] ||
+        ![_now.song isEqualToString:song] || !next.length || [song isEqualToString:next] ||
+        _start || _due || _talk || _lead || _jump || _jumps || _leftOut || _taking || _replaces ||
+        self.searching || _studio.elsewhere) return NO;
+    SGDJSet *set = self.playing;
+    if (![set.account isEqualToString:_studio.account] || (_studio.startsLate && set.late[next])) return NO;
+    NSUInteger index = [set.songs indexOfObject:song];
+    return index != NSNotFound && index + 1 < set.songs.count && [set.songs[index + 1] isEqualToString:next];
+}
+
 - (double)heard:(double)position { return MAX(0, position - _leftOut); }
 
 // Where the song that begins is to start. The introduction of a set that follows by itself is said over the last bars before the singing.

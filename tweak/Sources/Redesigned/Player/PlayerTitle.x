@@ -1,4 +1,4 @@
-// Player redesign: the title and the artist in the Music app's type: Title 3 (20 pt), semibold over regular, the artist in
+// Player redesign: the title and the artist in the Music app's type: Dynamic Type Title 3 with a phone-width adjustment, semibold over regular, the artist in
 // a light tint of the player's color. Beside the lyrics' small cover they are 17 and 15 pt.
 //
 // Tree: the element PlayerLyrics.x moves holds a TrackInfoContainerView with two of Encore's marquee labels, one over the
@@ -17,6 +17,7 @@
 #import "Shared/Player/PlayerEvents.h"
 #import "Redesigned/Theme/AppLook.h"
 #import "Player.h"
+#import "CoviPlayerMetrics.h"
 
 // The two sizes beside the small cover, as shares of the ones under the large one, which count up to XXXL: the cover, and
 // so the room beside it, does not grow with the text.
@@ -52,6 +53,11 @@ static void dress(UILabel *label, BOOL artist) {
     // Up to about the size Spotify's own type grew to.
     UIContentSizeCategory largest = UIContentSizeCategoryAccessibilityExtraLarge;
     UIFont *font = artist ? SGRPlayerArtistFont(largest) : SGRPlayerTitleFont(largest);
+    CGFloat width = CoviPortraitWidth(label);
+    if (width && !SGRLookNow()) {
+        CGFloat points = MIN(22, MAX(20, round(width * .052)));
+        if (points != 20) font = [font fontWithSize:font.pointSize * (points / 20)];
+    }
     NSDictionary<NSAttributedStringKey, id> *has = [text attributesAtIndex:0 effectiveRange:NULL];
     UIColor *color = artist ? SGRPlayerArtistColor(SGRPlayerField()) : has[NSForegroundColorAttributeName];
     if ([has[NSFontAttributeName] isEqual:font] && (!color || [has[NSForegroundColorAttributeName] isEqual:color])) return;

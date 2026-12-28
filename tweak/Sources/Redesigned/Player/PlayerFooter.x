@@ -41,6 +41,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Headers/SPTEncoreIconView.h"
 #import "Player.h"
+#import "CoviPlayerMetrics.h"
 #import "Redesigned/Theme/PlayerSkin.h"
 #import "Shared/Navigation/TabIcons.h"
 #import "Shared/Navigation/Links.h"
@@ -49,7 +50,10 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
 
-static const CGFloat kLyricsGlyphSize = 20;
+static CGFloat footerSymbolSize(UIView *host) {
+    CGFloat width = CoviPortraitWidth(host);
+    return width ? MIN(24, MAX(21, round(width * .054))) : 20;
+}
 static const CGFloat kSpotifyQuoteVisualScale = 0.875;
 // Filled and at full strength while the lyrics are up, the way the Music app marks the control that is on.
 static NSString *const kLyricsSymbol = @"quote.bubble", *const kLyricsSymbolOpen = @"quote.bubble.fill";
@@ -208,7 +212,7 @@ void SGRPlayerLyricsButtonFollow(SGRGlyphButton *glyph) {
 }
 
 SGRGlyphButton *SGRPlayerMakeLyricsButton(void) {
-    SGRGlyphButton *glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:SGL(@"Lyrics")];
+    SGRGlyphButton *glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:footerSymbolSize(SGRPlayerSpotifyView()) title:SGL(@"Lyrics")];
     glyph.glyph.tintColor = SGRSecondary();
     glyph.onTap = ^{ lyricsTapped(); };
     SGRPlayerLyricsMenuWatch(glyph);
@@ -248,7 +252,7 @@ static SGRGlyphView *standIn(UIView *drawn, NSString *symbol) {
     if (!drawn) return nil;
     SGRGlyphView *glyph = objc_getAssociatedObject(drawn, &kStandInKey);
     if (!glyph) {
-        glyph = [[SGRGlyphView alloc] initWithSymbol:symbol pointSize:kLyricsGlyphSize weight:UIImageSymbolWeightRegular];
+        glyph = [[SGRGlyphView alloc] initWithSymbol:symbol pointSize:footerSymbolSize(drawn) weight:UIImageSymbolWeightRegular];
         glyph.userInteractionEnabled = NO;
         glyph.isAccessibilityElement = NO;
         glyph.tintColor = SGRSecondary();   // at rest, as the Lyrics glyph while it is off
@@ -860,8 +864,10 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat middle = [stack convertPoint:row.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
+    BOOL portrait = CoviPortraitWidth(row) && SGRPlayerSpacesRows((UIStackView *)stack);
+    if (portrait) target = CoviFooterCenter(height, window.safeAreaInsets.bottom);
     // An iPad's player is a column that scrolls on to the cards: its row stays where Spotify puts it.
-    CGFloat move = row.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular ? 0 : MAX(0, round(target - middle));
+    CGFloat move = row.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular ? 0 : MAX(portrait ? -6 : 0, round(target - middle));
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
     if (!CGAffineTransformEqualToTransform(row.transform, down)) row.transform = down;
 
@@ -881,6 +887,8 @@ void SGRPlayerLowerRow(UIView *row) {
     followStack(stack, row);
     SGRPlayerPaintCover(stack);
     CGFloat side = SGRPlayerSide((UIStackView *)stack);
+    // Speaker artwork adds its own padding inside this row.
+    if (portrait) side = MAX(16, side - 8);
     if (volume && !SGRPlayerPlaceVolume(stack, above, row, side)) {
         share = kControlsShare;
         follow = CGAffineTransformMakeTranslation(0, round(move * share));
@@ -938,11 +946,11 @@ static void keepQueueBadge(SPTPlayerState *state) {
     SPTPlayerOptions *options = [state respondsToSelector:@selector(options)] ? state.options : nil;
     NSMutableArray<NSString *> *on = [NSMutableArray array];
     NSString *symbol = nil;
-    if (SGHidden(SGRKeyPlayerHideShuffle) && options.shufflingContext) {
+    if (SGEnabled(SGRKeyPlayerHideShuffle) && options.shufflingContext) {
         symbol = @"shuffle";
         [on addObject:SGL(@"Shuffle on")];
     }
-    if (SGHidden(SGRKeyPlayerHideRepeat) && (options.repeatingTrack || options.repeatingContext)) {
+    if (SGEnabled(SGRKeyPlayerHideRepeat) && (options.repeatingTrack || options.repeatingContext)) {
         symbol = symbol ?: options.repeatingTrack ? @"repeat.1" : @"repeat";
         [on addObject:options.repeatingTrack ? SGL(@"Repeat one on") : SGL(@"Repeat on")];
     }
@@ -1143,7 +1151,7 @@ static char kGlyphSeenKey;
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    if (SGHidden(SGRKeyPlayerHideShuffle) || SGHidden(SGRKeyPlayerHideRepeat)) {
+    if (SGEnabled(SGRKeyPlayerHideShuffle) || SGEnabled(SGRKeyPlayerHideRepeat)) {
         sg_badgeWatcher = [SGRQueueBadgeWatcher new];
         SGAddPlayerStateObserver(sg_badgeWatcher);
     }

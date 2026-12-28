@@ -1,10 +1,6 @@
-// The device button and the Like button of the now playing bar, hidden on request; the Like button also unless asked for
-// where Next has its place (SGRBarSlim). The redesign keeps Spotify's own buttons on its glass card, so the device button
-// and the way to hide it are the native look's, copied over.
-//
-// Tree (trees/test6.txt): the button row is a UIStackView holding Connect_EntryPointsImpl.ConnectStateView
-// (the connected device) and .ConnectButtonView, each wrapped; hiding the wrapper closes the gap.
-// The ConnectStateView under the title ("playing on ...") sits in InformationContainer and stays.
+// The mini player keeps Play and, above the tab bar, Next. Device selection
+// stays in the full-screen player. Hide the arranged wrapper so its width
+// returns to the title. Leave the device subtitle in InformationContainer alone.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "NowPlayingBar.h"
@@ -17,7 +13,7 @@ static BOOL insideClass(UIView *view, NSString *marker) {
 
 // What this file hid, so the switch going the other way shows it again. The alpha too: an item the minimized tab bar's row
 // also tucked away (NowPlayingBar.x) is left faded out while it is hidden here.
-static NSHashTable<UIView *> *sg_connect, *sg_like;
+static NSHashTable<UIView *> *sg_like;
 
 static UIView *rowItem(UIView *view) {
     UIView *item = view;
@@ -41,19 +37,40 @@ static void hide(UIView *button, NSHashTable<UIView *> *hidden) {
     if (!item.hidden) item.hidden = YES;
 }
 
+static BOOL isOutputButton(UIView *v) {
+    return SGClassNamed(v.class, @"ConnectButtonView") || SGClassNamed(v.class, @"ConnectStateView")
+        || [v.accessibilityIdentifier isEqualToString:@"Components.ConnectButtonOutputSwitcher"];
+}
+
+static UIStackView *buttons(UIView *bar) {
+    static char kPlayKey;
+    UIView *play = SGRFindByIdentifier(bar, @"SPTNowPlayingPlayButton", &kPlayKey);
+    return (UIStackView *)rowItem(play).superview;
+}
+
+static void hideOutput(UIStackView *row, UIView *bar) {
+    if (row) {
+        // Only inspect visible arranged buttons. A hidden wrapper needs no work
+        // until Spotify shows it again or replaces it during a route change.
+        for (UIView *item in row.arrangedSubviews) {
+            if (item.hidden) continue;
+            UIView *device = SGFirstView(item, ^BOOL(UIView *v) { return isOutputButton(v); });
+            if (device && !insideClass(device, @"InformationContainer")) item.hidden = YES;
+        }
+        return;
+    }
+    // Some layouts insert Connect before Play is available.
+    SGForEachView(bar, ^(UIView *v) {
+        if (!isOutputButton(v) || insideClass(v, @"InformationContainer")) return;
+        UIView *item = rowItem(v);
+        if (item && !item.hidden) item.hidden = YES;
+    });
+}
+
 void SGRBarHideButtons(UIView *bar) {
-    if (!sg_connect) {
-        sg_connect = [NSHashTable weakObjectsHashTable];
-        sg_like = [NSHashTable weakObjectsHashTable];
-    }
-    if (!SGHidden(SGRHideBarConnect)) {
-        showAgain(sg_connect);
-    } else {
-        SGForEachView(bar, ^(UIView *v) {
-            if (!SGClassNamed(v.class, @"ConnectButtonView") && !SGClassNamed(v.class, @"ConnectStateView")) return;
-            if (!insideClass(v, @"InformationContainer")) hide(v, sg_connect);
-        });
-    }
+    if (!bar) return;
+    hideOutput(buttons(bar), bar);
+    if (!sg_like) sg_like = [NSHashTable weakObjectsHashTable];
     // A sheet's bar (inSheet in NowPlayingBar.x) keeps the Like button: it gets no Next in its place.
     if (bar != sgr_nowPlayingRoot) return;
     static char kLikeKey;
@@ -62,16 +79,14 @@ void SGRBarHideButtons(UIView *bar) {
 }
 
 BOOL SGRBarHidesButton(UIView *item) {
-    return [sg_connect containsObject:item] || [sg_like containsObject:item];
+    return [sg_like containsObject:item];
 }
 
 %hook _TtC18NowPlaying_BarImpl27NowPlayingBarViewController
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *bar = ((UIViewController *)self).view;
-    static char kPlayKey;
-    UIView *play = SGRFindByIdentifier(bar, @"SPTNowPlayingPlayButton", &kPlayKey);
-    UIStackView *row = (UIStackView *)rowItem(play).superview;
+    UIStackView *row = buttons(bar);
     if (row && bar == sgr_nowPlayingRoot) SGRBarWatchButtons(row, bar);
     SGRBarHideButtons(bar);
 }

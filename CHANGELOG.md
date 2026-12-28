@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0-beta.30.2
+
+### Player and navigation
+
+* **Now Playing:** Previous, Play and Next are the three main controls. The spacing, button sizes and volume slider fit the width and height of the phone. Shuffle and Repeat are in the menu. Lyrics line and Show source start off.
+* **Mini player:** The device picker stays in the full player. The mini player gives the saved space to the song title.
+* **Home:** Colored shortcuts have no white outlines. The bottom bar keeps one tint as you scroll.
+* **AutoDJ:** Mix adjacent tracks from the same Vitrine DJ set when the queue is confirmed and the DJ has no introduction or intro skip planned.
+* **Karaoke:** The app no longer includes the Ultra model. Best quality, Light, Instruments and Combined are still available.
+
 ## [1.0.0-beta.30.1](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1)
 
 ### Features

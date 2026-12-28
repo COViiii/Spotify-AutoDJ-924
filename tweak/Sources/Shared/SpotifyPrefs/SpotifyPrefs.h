@@ -25,7 +25,7 @@
 SPTPreferences *SGSpotifyPreferences(void);
 dispatch_queue_t SGSpotifyPreferencesQueue(void);   // serial
 
-// Automix and Crossfade as they were last read: once the settings are in, after each change, and when asked to. Main thread, and nothing waits.
+// Automix and Crossfade as they were last read: once the settings are in, after each change, and when asked to. Any thread. No synchronous calls to Spotify.
 typedef struct { BOOL known, automix, crossfade; NSInteger milliseconds; } SGSpotifyBlends;
 SGSpotifyBlends SGSpotifyKeptBlends(void);
 void SGSpotifyReadBlends(void);   // any thread

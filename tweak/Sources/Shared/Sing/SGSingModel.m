@@ -46,30 +46,11 @@ static const SGModelFile kStemsFiles[kFileCount] = {
 static const int kCombined[] = {SGSingModelFull, SGSingModelStems};
 
 // Indexed by SGSingModelKind. The full model's names are the ones it had before there was a choice.
-// Bundle resources are signed with the application and never downloaded or deleted.
-static const SGModelFile kUltraFiles[kFileCount] = {
-    {@"metadata.json", 2333, NULL},
-    {@"coremldata.bin", 388, NULL},
-    {@"analytics/coremldata.bin", 243, NULL},
-    {@"model.mil", 1301071, NULL},
-    {@"weights/weight.bin", 482663448, NULL},
-};
-BOOL SGSingUltraAvailable(void) {
-    static dispatch_once_t once;
-    static BOOL present;
-    dispatch_once(&once, ^{
-        NSURL *url = [NSBundle.mainBundle URLForResource:@"separator-ultra" withExtension:@"mlmodelc"];
-        present = url && SGModelFilesIn(url, kUltraFiles, kFileCount);
-    });
-    return present;
-}
-
 static const SGModelFiles kModels[] = {
     {@"separator-ane.mlmodelc", @"download-ane", @"spotifyglass.sing.downloadPaused", kFullFiles, .count = kFileCount},
     {@"separator-light.mlmodelc", @"download-light", @"spotifyglass.sing.light.downloadPaused", kLightFiles, .count = kFileCount},
     {@"separator-stems.mlmodelc", @"download-stems", @"spotifyglass.sing.stems.downloadPaused", kStemsFiles, .count = kFileCount},
     {.folder = @"separator-ane.mlmodelc with separator-stems.mlmodelc", .partCount = 2, .parts = kCombined},
-    {.folder = @"separator-ultra.mlmodelc", .files = kUltraFiles, .count = kFileCount, .bundled = YES},
 };
 // The old model's, checked by size only: it was checked as it came in.
 static const SGModelFile kOldFiles[] = {
@@ -99,8 +80,7 @@ SGModelStore *SGSingModels(void) {
     static SGModelStore *store;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSInteger count = SGSingUltraAvailable() ? SGSingModelUltra + 1 : SGSingModelUltra;
-        store = [[SGModelStore alloc] initWithModels:kModels count:count
+        store = [[SGModelStore alloc] initWithModels:kModels count:sizeof kModels / sizeof kModels[0]
                                                 repo:@"https://huggingface.co/My-Name-Is-Jeff/vitrine-sing/resolve/main/" folder:@"Sing" key:SGKeySingModel];
         store.notification = SGSingChangedNotification;
         store.tag = @"sing";
@@ -151,7 +131,7 @@ NSString *SGSingModelIdentity(NSArray<NSURL *> *urls) {
         NSString *name = nil;
         // One downloaded is known by its files' checksums.
         for (size_t i = 0; i < sizeof kModels / sizeof kModels[0]; i++) {
-            if (kModels[i].bundled || kModels[i].partCount || ![url.path isEqualToString:[SGSingModels().folder URLByAppendingPathComponent:kModels[i].folder].path]) continue;
+            if (kModels[i].partCount || ![url.path isEqualToString:[SGSingModels().folder URLByAppendingPathComponent:kModels[i].folder].path]) continue;
             NSMutableString *sums = [NSMutableString string];
             for (int f = 0; f < kModels[i].count; f++) [sums appendString:[@(kModels[i].files[f].sha256) substringToIndex:16]];
             name = sums;

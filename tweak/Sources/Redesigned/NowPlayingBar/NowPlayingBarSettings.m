@@ -57,15 +57,6 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
     };
     SGModRow *keepMinimized = !SGRLegacyTabBarOn() ? SGSwitchRow(@"Stay minimized in player", @"Keep the bar minimized when opening the player", SGRKeyNavbarKeepMinimized) : nil;
     keepMinimized.waitsOn = SGRKeyNavbarMinimize;
-    SGModRow *inlineConnect = SGOptionRow(@"Device button when minimized", @"On the bar between the tabs", SGRKeyBarInlineConnect);
-    inlineConnect.waitsOn = SGRKeyNavbarMinimize;
-    inlineConnect.changed = ^(BOOL on) {
-        SGRRefreshNowPlayingBar();
-    };
-    SGModRow *connect = SGFormerly(SGShownRow(@"Device button", @"On the full mini player", SGRHideBarConnect), @"Hide the device button");
-    connect.changed = ^(BOOL on) {
-        SGRRefreshNowPlayingBar();
-    };
     // Turned off under the native look, or here before the button had a key of its own, it is Spotify's flag that is off.
     id likeFlag = SGFlagOverride(SGRBarLikeFlag);
     BOOL likeHidden = slim || (likeFlag && ![likeFlag boolValue]);
@@ -100,8 +91,6 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
         nextButton,
         artworkShape,
         motion,
-        connect,
-        inlineConnect,
         like,
     ]];
     return rows;

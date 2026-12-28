@@ -6,10 +6,10 @@
 // come to the player itself, the way the Music app shows them, when the lyrics glyph is tapped.
 //
 //     PlayerField.x      the switch's flags and rows, the field in the background plane, the cover it reads
-//     PlayerArtwork.x    the cover's corners, shadow and paused shrink; the lyric preview as Spotify's setting has it
+//     PlayerArtwork.x    the cover's corners, shadow and paused shrink; the preview is hidden by PlayerLyricLine.x
 //     PlayerHeader.x     the grabber in place of the down arrow, and the ⋯ at the end of the title row
 //     PlayerTitle.x      the title and the artist in the Music app's type
-//     PlayerControls.x   previous, play and next as bare glyphs, shuffle and repeat hidden on request, monospaced times
+//     PlayerControls.x   previous, play and next as bare glyphs, shuffle and repeat hidden by default, monospaced times
 //     PlayerQuality.x    the streaming quality on a chip between the times, off until switched on; a tap opens
 //                        PlayerQualityMenu.x, the levels to pick from
 //     PlayerChorus.h     a mark over the progress bar for each chorus, and the button to the next one between the times
@@ -174,14 +174,14 @@ void SGRPlayerToggleLyrics(void);
 // Called by PlayerLyrics.x whenever either of those two changed, so the footer's lyrics glyph follows
 // (PlayerFooter.x). It returns at once when nothing changed.
 void SGRPlayerLyricsChanged(void);
-// The line being sung, over the progress bar (PlayerLyricLine.x): on until switched off, read once a launch. Wanted is
+// The line being sung, over the progress bar (PlayerLyricLine.x): off until switched on, read once a launch. Wanted is
 // whether the song playing has timed lyrics for it and Spotify's own switch for lyrics in the player is on.
 #define SGRKeyPlayerLyricLine @"spotifyglass.redesign.player.lyricLine"
 BOOL SGRPlayerLyricLineOn(void);
 BOOL SGRPlayerLyricLineWanted(void);
 // Spotify's switch, as it is stored now. Only Spotify writes it.
 BOOL SGRPlayerLyricsSwitchedOff(void);
-// The room the line stands in, or Spotify's preview with it switched off, and how much of it `stack` has now.
+// The room reserved for the line (zero when disabled), and how much of it `stack` has now.
 CGFloat SGRPlayerLyricLineRoom(void);
 CGFloat SGRPlayerLyricLineGiven(UIStackView *stack);
 // After the lyrics came, went, opened or closed, and after the opening player's layers were held (PlayerMorph.x).
@@ -248,8 +248,12 @@ BOOL SGRPlayerFollowsCover(void);
 void SGRPlayerSetCoverAccent(UIColor *cover);
 void SGRPlayerPaintCover(UIView *stack);
 
+// On compact iPhones keep the playback source in Queue. Show source puts it over the cover too.
+#define SGRKeyPlayerShowSource @"spotifyglass.redesign.player.showSource"
+void SGRPlayerSourceChanged(void);
+
 // Shuffle and repeat left out of the controls (PlayerControls.x), each by its own switch under On the player, the
-// way the Music app keeps them off its main controls. Shown until switched off, read at launch. The buttons go by alpha
+// way the Music app keeps them off its main controls. Hidden until switched on, read at launch. The buttons go by alpha
 // and keep their slots. With one gone, previous, play and next stay where they are, centered; with both gone,
 // previous and next move out a quarter of the row either side of play, as the Music app spaces them (issue #162).
 #define SGRKeyPlayerHideShuffle @"spotifyglass.redesign.player.hideShuffle"

@@ -14,7 +14,7 @@
 // UIImageView 48x48 and the PlaceholderView; then the row's 8pt spacer and the title's stack at x 56.
 //
 // With Glass shortcut tiles on (SGRKeyHomeGlassTiles), the surface is clear and holds a pane of the Kit's glass, and
-// Spotify's fill goes transparent under it. The glass has its own rim, so none is drawn and no tint is worked out.
+// Spotify's fill goes transparent under it. The plain colored tiles use just their fill and the button’s rounded clip.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Home.h"
@@ -24,12 +24,7 @@
 // 37pt covers at 5pt in, with corners of about 6).
 static const CGFloat kInset = 5, kCoverRadius = 6, kCoverRadiusBefore = 4;   // Before: with the Home look off.
 CGFloat SGRHomeTileRadius = 14;
-// The glass rim: a hairline of white around the tile, lit at the top and bottom edges and faint along the sides,
-// as the reference's pills are (brightness 178 over a fill of 65 in the first pixel row, none at the sides).
-static const CGFloat kRimWidth = 1.5, kRimAlpha = 0.5, kRimSideShare = 0.3;   // half the width lies outside the tile's own corner mask
-
-static char kGlassKey, kGlassSizeKey, kSurfaceKey, kImageKey, kShownKey, kTitleKey, kMineKey, kPlayingKey, kRimKey;
-static void rim(UIView *surface);
+static char kGlassKey, kGlassSizeKey, kSurfaceKey, kImageKey, kShownKey, kTitleKey, kMineKey, kPlayingKey, kTileOwnerKey;
 // The tile's trailing padding, after the title or the playing indicator.
 static const CGFloat kTrailing = 12;
 
@@ -47,6 +42,7 @@ static UIColor *untinted(void) {
 }
 
 @interface SGRTileParts : NSObject
+@property (nonatomic, weak) UIView *tile;
 @property (nonatomic, weak) UIView *fill;
 @property (nonatomic, weak) UIView *square;
 @property (nonatomic, weak) UIImageView *cover;
@@ -58,6 +54,7 @@ static UIColor *untinted(void) {
 static SGRTileParts *partsOf(UIView *tile) {
     UIView *holder = SGRFindByIdentifier(tile, @"Encore.ImageView", &kImageKey);
     SGRTileParts *parts = [SGRTileParts new];
+    parts.tile = tile;
     for (UIView *sub in holder.subviews) {
         if ([sub isKindOfClass:UIImageView.class]) parts.cover = (UIImageView *)sub;
     }
@@ -104,68 +101,9 @@ static UIView *surfaceIn(UIView *tile, UIView *fill) {
     if (glassTiles()) {
         if (fill && fill.alpha != 0) fill.alpha = 0;
         glass(surface);
-    } else if (SGRHomeLook()) {
-        rim(surface);
+
     }
     return surface;
-}
-
-// The rim is a white border under a vertical gradient, opaque at the top and bottom edges and kRimSideShare in between, so
-// the sides carry a faint line and the edges the lit one. It is drawn once into an image that stretches between its corners:
-// as a border layer with a mask, all eight tiles were masked again in every frame of the playing indicator.
-static UIImage *rimImage(CGFloat height) {
-    static NSMutableDictionary<NSNumber *, UIImage *> *images;
-    if (!images) images = [NSMutableDictionary dictionary];
-    UIImage *image = images[@(height)];
-    if (image) return image;
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    CGFloat pixel = 1 / format.scale;
-    CGFloat whole = floor(kRimWidth / pixel) * pixel;
-    // As far as the corner's curve reaches along an edge. A look with square tiles has none.
-    CGFloat corner = MAX(whole, round((SGRHomeTileRadius * 1.528665 - kRimWidth / 2) / pixel) * pixel);
-    CGRect bounds = CGRectMake(0, 0, 2 * corner + 4 * pixel, height);
-    CALayer *border = [CALayer layer];
-    border.frame = bounds;
-    border.borderWidth = kRimWidth;
-    border.borderColor = [UIColor colorWithWhite:1 alpha:kRimAlpha].CGColor;
-    border.cornerCurve = kCACornerCurveContinuous;
-    border.cornerRadius = SGRHomeTileRadius;
-    CAGradientLayer *mask = [CAGradientLayer layer];
-    UIColor *edge = UIColor.whiteColor, *side = [UIColor colorWithWhite:1 alpha:kRimSideShare];
-    mask.colors = @[(id)edge.CGColor, (id)side.CGColor, (id)side.CGColor, (id)edge.CGColor];
-    mask.locations = @[@0, @0.2, @0.8, @1];
-    mask.frame = bounds;
-    border.mask = mask;
-    image = [[[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [border renderInContext:context.CGContext];
-        // A border's part of a pixel (4.5 at 3x) is not drawn on screen along the top and the left side of its layer
-        // between the corners, and is along the other two.
-        CGContextClearRect(context.CGContext, CGRectMake(corner, whole, bounds.size.width - 2 * corner, pixel));
-        CGContextClearRect(context.CGContext, CGRectMake(whole, corner, pixel, height - 2 * corner));
-    }];
-    images[@(height)] = image;
-    return image;
-}
-
-static void rim(UIView *surface) {
-    CALayer *layer = objc_getAssociatedObject(surface, &kRimKey);
-    if (!layer) {
-        layer = [CALayer layer];
-        [surface.layer addSublayer:layer];
-        objc_setAssociatedObject(surface, &kRimKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect bounds = surface.bounds;
-    if (CGRectEqualToRect(layer.frame, bounds) || CGRectIsEmpty(bounds)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    UIImage *image = rimImage(bounds.size.height);
-    layer.frame = bounds;
-    layer.contents = (id)image.CGImage;
-    layer.contentsScale = image.scale;
-    // The middle two of the four pixels between the corners stretch.
-    CGFloat width = CGImageGetWidth(image.CGImage);
-    layer.contentsCenter = CGRectMake((width / 2 - 1) / width, 0, 2 / width, 1);
-    [CATransaction commit];
 }
 
 // The square scaled about its center so it clears the tile's edges by kInset, and everything after it in the
@@ -275,8 +213,7 @@ static void tint(UIView *tile, UIView *surface, UIColor *color, BOOL animated) {
     SGRAnimate(SGRMotionFade, ^{ surface.backgroundColor = color; }, nil);
 }
 
-static void refresh(UIView *tile) {
-    SGRTileParts *parts = partsOf(tile);
+static void refresh(UIView *tile, SGRTileParts *parts) {
     UIImageView *cover = parts.cover;
     UIView *square = parts.square;
     if (!cover || !square || square.bounds.size.width < 20 || tile.bounds.size.width <= square.bounds.size.width) return;
@@ -298,7 +235,8 @@ static void refresh(UIView *tile) {
     SGRHomeTintForCover(image, ^(UIColor *color) {
         UIView *strongTile = weakTile;
         // A tile reused for another cover in the meantime has asked for that one.
-        if (!strongTile || objc_getAssociatedObject(strongTile, &kShownKey) != image) return;
+        if (!strongTile || objc_getAssociatedObject(strongTile, &kShownKey) != image ||
+            ![strongTile.accessibilityIdentifier isEqualToString:@"Shortcut.Card.Home"]) return;
         tint(strongTile, surfaceIn(strongTile, partsOf(strongTile).fill), color, YES);
     });
 }
@@ -318,14 +256,22 @@ void SGRHomeTintForCover(UIImage *image, void (^completion)(UIColor *color)) {
 
 void SGRHomeStyleTile(UIView *tile) {
     CFTimeInterval began = SGRHomeProbeBegin();
-    UIImageView *cover = partsOf(tile).cover;
+    SGRTileParts *parts = partsOf(tile);
+    UIImageView *cover = parts.cover;
     if (!cover) return;
-    __weak UIView *weakTile = tile;
-    // The block is replaced on every pass, so a cover taken into another tile tells the tile it is in now.
-    SGRObserveImage(cover, NULL, ^(UIImageView *view) {
-        UIView *strongTile = weakTile;
-        if (strongTile && [view isDescendantOfView:strongTile]) refresh(strongTile);
-    });
-    refresh(tile);
+    // A cell can move its cover to a different button. Keep one observer for the
+    // current owner, without re-installing its block on every layout pass.
+    SGRTileParts *owner = objc_getAssociatedObject(cover, &kTileOwnerKey);
+    if (owner.tile != tile) {
+        __weak UIView *weakTile = tile;
+        if (SGRObserveImage(cover, &kTileOwnerKey, ^(UIImageView *view) {
+            UIView *strongTile = weakTile;
+            if (!strongTile || ![view isDescendantOfView:strongTile] ||
+                ![strongTile.accessibilityIdentifier isEqualToString:@"Shortcut.Card.Home"]) return;
+            SGRTileParts *current = partsOf(strongTile);
+            if (current.cover == view) refresh(strongTile, current);
+        })) objc_setAssociatedObject(cover, &kTileOwnerKey, parts, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    refresh(tile, parts);
     SGRHomeProbeEnd(SGRHomeProbeTiles, began);
 }

@@ -53,8 +53,6 @@ enum { kDrums, kBass, kOther, kInstruments };
 
 struct SGSingEngine {
     float *left, *right;                    // rings, a frame at position p at p % kRing
-    float soloDelta[2][kRing];  // Ultra's solo voice minus the original vocal stem, crossfaded like each stem
-    bool gaveSolo;
     float *stemRings[kSGSingMostStems][2];  // the vocals', the drums' and the bass's, silent where the model gives none
 
     // Positions in frames of Spotify's sound since the engine was made: what was pulled, what was played,
@@ -229,6 +227,12 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
     bool working = on && !atomic_load_explicit(&engine->paused, memory_order_relaxed)
                    && (hasSeparator || atomic_load_explicit(&engine->hasSongs, memory_order_relaxed))
                    && !atomic_load_explicit(&engine->gaveUp, memory_order_relaxed);
+    // As sung, with the stage at rest, leave the output and its clock untouched.
+    // A lead or an unfinished fade still belongs to this engine until it drains.
+    if (on && !held && !working && !engine->wasWorking && !engine->amount &&
+        atomic_load_explicit(&engine->paused, memory_order_relaxed) &&
+        !atomic_load_explicit(&engine->mixing, memory_order_relaxed) && !SGSingStageActs(engine->stage))
+        return pull(context, frames, left, right, NULL);
     // Separating: up to twice what plays while the lead fills, half while a shorter target is reached. Not separating
     // (off, held, given up, no model), what plays: the lead held plays on as it is, nothing skipped, until a flush
     // (Spotify seeks, skips, stops, or Sing.x seeks it back to what is heard at a pause), and none is built. Either way
@@ -317,10 +321,6 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
         dry += working && !separated;
         // Past `ready` the stems are the worker's.
         float a = engine->amount, v = separated ? engine->stemRings[0][0][index] : 0, w = separated ? engine->stemRings[0][1][index] : 0;
-        // Always subtract the raw vocal estimate. Filter only the very top of the vocals-only slider.
-        float solo = separated ? fmaxf(0, fminf(1, 1 - 20 * engine->otherGain)) : 0;
-        float soloLeft = solo > 0 ? v + solo * engine->soloDelta[0][index] : v;
-        float soloRight = solo > 0 ? w + solo * engine->soloDelta[1][index] : w;
         const float *gain = engine->instrumentGain;
         if (staged) {
             // Each part at its level, for the stage to place; the song as it came goes with them.
@@ -334,8 +334,8 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
             }
             in[SGStageOther][0][at] = restLeft * gain[kOther] * engine->otherGain;
             in[SGStageOther][1][at] = restRight * gain[kOther] * engine->otherGain;
-            in[SGStageVoice][0][at] = soloLeft * engine->vocalsGain;
-            in[SGStageVoice][1][at] = soloRight * engine->vocalsGain;
+            in[SGStageVoice][0][at] = v * engine->vocalsGain;
+            in[SGStageVoice][1][at] = w * engine->vocalsGain;
             engine->faded[at] = a;
             left[i] = x;
             right[i] = y;
@@ -353,8 +353,8 @@ OSStatus SGSingEngineRender(SGSingEngine *engine, UInt32 frames, float *left, fl
                     restRight += (gain[k] - gain[kOther]) * engine->stemRings[1 + k][1][index];
                 }
             }
-            left[i] = fmaxf(-1, fminf(x + a * (engine->vocalsGain * soloLeft - v + (engine->otherGain * restLeft - songLeft)), 1));
-            right[i] = fmaxf(-1, fminf(y + a * (engine->vocalsGain * soloRight - w + (engine->otherGain * restRight - songRight)), 1));
+            left[i] = fmaxf(-1, fminf(x + a * (engine->vocalsGain * v - v + (engine->otherGain * restLeft - songLeft)), 1));
+            right[i] = fmaxf(-1, fminf(y + a * (engine->vocalsGain * w - w + (engine->otherGain * restRight - songRight)), 1));
         } else {
             left[i] = x;
             right[i] = y;
@@ -673,7 +673,7 @@ static void *work(void *argument) {
         BOOL separated = YES;
         int stems = separator ? separator.stems : 1;
         bool rests = inBreak(engine, generation, start, length, 0), keep = false, convert = rate != kSGSingRate;
-        bool silent = false, filteredSolo = false;
+        bool silent = false;
         uint64_t recalled = 0, step = (uint64_t)(kEdgeStep * rate) / 160 * 160;
         SGSingPlace places[kSGSingMostPlaces];
         int count = rests ? 0 : songsAt(engine, generation, start, rate, places);
@@ -728,18 +728,6 @@ static void *work(void *argument) {
                 float *const *sound = heard(engine, convert);
                 if (keep) SGSingMasksBegin(engine->masks, sound[0], sound[1], at, from, (int)(length * kSGSingRate / rate) - shared, places, count, stems, !recalled);
                 separated = separate(engine, separator, convert, keep, silent, &error);
-                if (separated && !silent && separator.isolateSolo && stems == 1) {
-                    // This one-stem model leaves both instrument buffers free. Preserve its raw result
-                    // for the cached masks and the backing track, reusing the other two for solo.
-                    float *const *raw = convert ? engine->modelStem.floatChannelData : engine->stems[0];
-                    float *const *filtered = convert ? engine->stems[2] : engine->stems[1];
-                    [separator soloLeft:filtered[0] right:filtered[1] rawLeft:raw[0] rawRight:raw[1]];
-                    if (convert) {
-                        for (int channel = 0; channel < 2; channel++)
-                            memcpy(raw[channel], filtered[channel], kSGSingWindowFrames * sizeof(float));
-                        filteredSolo = convertWindow(engine->fromModel, engine->modelStem, engine->songStems[1], NULL);
-                    } else filteredSolo = true;
-                }
             }
         }
         // A window kept from before may end early, where what is kept does.
@@ -806,15 +794,6 @@ static void *work(void *argument) {
         }
         for (int s = 0; s < (engine->gaveInstruments ? kSGSingMostStems : 1); s++) {
             for (int c = 0; c < 2; c++) writeRing(engine->stemRings[s][c], s < stems ? engine->stems[s][c] + skip : NULL, start + skip, covers - skip, previousEnd);
-        }
-        engine->gaveSolo |= filteredSolo;
-        if (engine->gaveSolo) for (int c = 0; c < 2; c++) {
-            float *delta = engine->stems[1][c];
-            if (filteredSolo) for (uint64_t i = skip; i < covers; ++i) {
-                float difference = delta[i] - engine->stems[0][c][i];
-                delta[i] = isfinite(difference) ? difference : 0;
-            }
-            writeRing(engine->soloDelta[c], filteredSolo ? delta + skip : NULL, start + skip, covers - skip, previousEnd);
         }
         // A break rested through once more is no better the next time.
         if (stems == 1 && !silent) atomic_store(&engine->aloneUntil, start + covers), againFrom = rests ? againFrom : 0;

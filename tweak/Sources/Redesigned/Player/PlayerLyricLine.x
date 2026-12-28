@@ -29,7 +29,6 @@
 
 static const CGFloat kAround = 8;         // the room is the line's height and this
 static const CGFloat kInfoFoot = 8, kBarHead = 10;   // empty under the artist, and over the bar
-static const CGFloat kPreviewRoom = 100;   // what Spotify's preview takes from the cover, as measured on 9.1.90
 static const CGFloat kNearer = 4;         // how far the line is under the middle between them
 // The cover is not made smaller than this for a line, and a view under it is not the player's cover.
 static const CGFloat kCoverLeast = 200;
@@ -51,7 +50,7 @@ static NSString *sg_uri;
 BOOL SGRPlayerLyricLineOn(void) {
     static BOOL on;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ on = SGEnabled(SGRKeyPlayerLyricLine); });
+    dispatch_once(&once, ^{ on = SGHidden(SGRKeyPlayerLyricLine); });
     return on;
 }
 
@@ -64,11 +63,11 @@ static CGFloat roomHeight(void) {
 }
 
 CGFloat SGRPlayerLyricLineRoom(void) {
-    return SGRPlayerLyricLineOn() ? roomHeight() : kPreviewRoom;
+    return SGRPlayerLyricLineOn() ? roomHeight() : 0;
 }
 
 CGFloat SGRPlayerLyricLineGiven(UIStackView *stack) {
-    return [objc_getAssociatedObject(stack, &kGivenKey) doubleValue];
+    return SGRPlayerLyricLineOn() ? [objc_getAssociatedObject(stack, &kGivenKey) doubleValue] : 0;
 }
 
 static UIStackView *stackOf(UIView *info, UIView *duration) {
@@ -315,7 +314,9 @@ static BOOL inCoverCell(UIView *tilt) {
     return NO;
 }
 
-// The older one.
+// The main player never shows Spotify's multi-line preview. Keep the square cover centered even
+// when the optional single line is off, without subscribing to lyrics or player-state events.
+%group SGRPlayerCoverWithoutPreview
 %hook _TtC22Lyrics_NPVContainerKit19LyricsContainerView
 - (void)setHidden:(BOOL)hidden {
     %orig(YES);
@@ -348,9 +349,11 @@ static BOOL inCoverCell(UIView *tilt) {
 %hook _TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl
 - (void)layoutSubviews {
     %orig;
-    SGForEachView((UIView *)self, ^(UIView *view) {
-        if ([view isKindOfClass:tiltClass()]) fillRoom(view);
+    static char tiltKey;
+    UIView *tilt = SGFindRemembered((UIView *)self, &tiltKey, ^BOOL(UIView *view) {
+        return [view isKindOfClass:tiltClass()];
     });
+    if (tilt) fillRoom(tilt);
 }
 %end
 
@@ -367,6 +370,7 @@ static BOOL inCoverCell(UIView *tilt) {
     %orig;
 }
 %end
+%end
 
 %ctor {
     // Registered whatever the switch says: the flag rows elsewhere lock to these while it is on.
@@ -375,7 +379,9 @@ static BOOL inCoverCell(UIView *tilt) {
         @"ios-feature-lyrics.lyrics_context_menu_toggle_enabled": @YES,  // the row
         @"ios-feature-lyrics.persistent_selected_state_enabled": @YES,   // the state kept in kSpotifySwitch
     });
-    if (!SGRedesignedUI() || !SGRPlayerLyricLineOn()) return;
+    if (!SGRedesignedUI()) return;
+    %init(SGRPlayerCoverWithoutPreview);
+    if (!SGRPlayerLyricLineOn()) return;
     %init;
     Class djInformation = SGRDJClass(@"DJMInformationUnitViewController"), djDuration = SGRDJClass(@"DJMDurationElementsUnit");
     if (djInformation) %init(SGRDJInformationLine, SGRDJInformationUnit = djInformation);

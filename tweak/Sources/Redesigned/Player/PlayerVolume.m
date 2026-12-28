@@ -24,6 +24,7 @@
 #import "Redesigned/Theme/PlayerSkin.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Player.h"
+#import "CoviPlayerMetrics.h"
 
 // The row's height (the touch area) and the glyphs' point size and gap to the track.
 static const CGFloat kRowHeight = 32, kGlyphSize = 13, kGlyphGap = 10;
@@ -1003,7 +1004,13 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
     CGFloat above = CGRectGetMaxY([play convertRect:play.bounds toView:stack]);
     CGFloat below = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), CGRectGetMidY(row.bounds)) toView:stack].y - kGlyphsHalf;
     CGFloat height = kRowHeight, room = below - above;
-    CGRect frame = CGRectMake(margin, round((above + below - height) / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
+    CGFloat center = (above + below) / 2;
+    if (CoviPortraitWidth(stack) && [stack isKindOfClass:UIStackView.class] &&
+        SGRPlayerSpacesRows((UIStackView *)stack) && stack.superview.bounds.size.height > 0) {
+        CGFloat y = CGRectGetMinY(stack.frame);
+        center = CoviVolumeCenter(stack.superview.bounds.size.height, above + y, below + y) - y;
+    }
+    CGRect frame = CGRectMake(margin, round(center - height / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
     BOOL moved = !CGRectEqualToRect(volume.frame, frame);
     if (moved) volume.frame = frame;
     settle(stack, row, moved, frame);

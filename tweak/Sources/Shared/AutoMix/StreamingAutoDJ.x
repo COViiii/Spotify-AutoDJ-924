@@ -12,6 +12,7 @@
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Player/SleepTimer.h"
 #import "Shared/Sing/Sing.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
 #import "Shared/Sing/SGSingVocalActivity.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Lossless/SGLossless.h"
@@ -614,14 +615,16 @@ static NSDictionary *rawSnapshot(void) {
     SPTPlayerTrack *current = state.track;
     id future = state.future.firstObject;
     SPTPlayerTrack *next = [future isKindOfClass:objc_getClass("SPTPlayerTrack")] ? future : nil;
+    BOOL dj = [SGURIString(state.contextURI) hasPrefix:@"spotify:internal:vitrine-dj:"];
     SGTransitionSettings preferences={0};
     NSString *disabledReason = !sg_supported ? @"Unsupported player adapter" :
         !SGFlag(SGKeyAutoMix, NO) ? @"AutoDJ is off" :
         SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched ? @"Crossfade selected" :
         !controlRevision ? @"Waiting for playback controls" :
         !SGAccountSignedIn() ? @"Waiting for a signed-in Spotify account" :
-        !SGTransitionSettingsRead(&preferences) ? @"Waiting for Spotify playback settings" :
-        !preferences.automix ? @"Spotify AutoMix is disabled" : nil;
+        !SGTransitionSettingsKept(&preferences) ? @"Waiting for Spotify playback settings" :
+        !preferences.automix ? @"Spotify AutoMix is disabled" :
+        dj && !SGVitrineDJCanMix(state) ? @"Waiting for two adjacent songs without a DJ introduction or seek" : nil;
     BOOL enabled = disabledReason == nil;
     BOOL forceGapless=SGFlag(SGAutoDJForceGaplessKey,NO);
     BOOL gapless=enabled && SGAutoDJKeepGaplessPair(SGURIString(state.contextURI),current.provider,
@@ -640,7 +643,7 @@ static NSDictionary *rawSnapshot(void) {
         if ([port.portType isEqual:AVAudioSessionPortAirPlay]) { airPlay=YES; break; }
     NSMutableDictionary *result = [@{@"enabled":@(enabled), @"localOutput":@(local && !SGHidden(SGKeyLossless)), @"airPlay":@(airPlay), @"airPlayMenuEligible":@(airPlay && !SGHidden(SGKeyLossless) && !(SGPlayerMusicOutput() && SGPlayerSpeedAllowed())),
         @"playing":@(state.isPlaying), @"paused":@(state.isPaused),
-        @"loading":@(state.isLoading), @"sing":@(SGSingOn()),
+        @"loading":@(state.isLoading), @"sing":@(SGSingBlocksAutoDJ()),
         @"sleepTimerActive":@(state.sleepTimer.type != 0 || SGSleepTimerCurrentMode() != SGSleepTimerOff),
         @"repeatingTrack":@(state.options.repeatingTrack), @"speed":@(speed),
 #if SG_DRIVER
@@ -677,7 +680,7 @@ static NSDictionary *rawSnapshot(void) {
     // Real future identities remain separate from current/next playback fields.
     // Native ordered GetQueue supplies the complete publication maps.
     NSMutableArray *futureIdentities=[NSMutableArray array];
-    if([state.future isKindOfClass:NSArray.class] && state.future.count>=2){
+    if(!dj && [state.future isKindOfClass:NSArray.class] && state.future.count>=2){
         for(NSUInteger i=0;i<2;++i){
             id raw=state.future[i];
             if(![raw isKindOfClass:objc_getClass("SPTPlayerTrack")]){[futureIdentities removeAllObjects];break;}
@@ -717,8 +720,14 @@ static NSDictionary *rawSnapshot(void) {
             if (fade<state.duration) result[@"searchFallbackStart"]=@(state.duration-fade);
         }
     }
-    result[@"prefetchUpcomingTracks"]=@YES;
-    result[@"clubOrderEnabled"]=@(enabled && state.options && !state.options.shufflingContext &&
+    if (dj) {
+        // The DJ owns the order and the next set. No B/C planning across it.
+        result[@"currentPairOnly"]=@YES;
+        result[@"entryRequiresOrderedProof"]=@YES;
+        result[@"vitrineDJPair"]=@(enabled);
+    }
+    result[@"prefetchUpcomingTracks"]=@(!dj);
+    result[@"clubOrderEnabled"]=@(enabled && !dj && state.options && !state.options.shufflingContext &&
         !state.options.repeatingContext && !state.options.repeatingTrack &&
         !forceGapless && SGDJClubOrderEnabled());
 #if SG_DRIVER
@@ -1085,7 +1094,7 @@ static void captureNaturalUpdateContext(NSString *service, NSString *method, NSD
 #endif
 static BOOL canPresentCurrentMix(void) {
     BOOL accepted=sg_presentedPair && ![sg_presentedPair[@"observationOnly"] boolValue];
-    return SGAutoDJCanPresentPair(SGHidden(SGKeyLossless),SGSingOn(),accepted);
+    return SGAutoDJCanPresentPair(SGHidden(SGKeyLossless),SGSingBlocksAutoDJ(),accepted);
 }
 static BOOL mixPresentationEnvironmentMatches(SPTPlayerState *state) {
     NSArray *route=mixOutputRouteIdentity();
@@ -1247,7 +1256,7 @@ static BOOL tempoTransportAvailable(SPTPlayerState *state) {
     return state && state.isPlaying && !state.isPaused && !state.isLoading &&
         !sg_queueEditPending && SGFlag(SGKeyAutoMix,NO) && SGAutoMixCurrentStyle()==SGAutoMixBeatMatched &&
         SGPlayerSpeedAllowed() && fabs(SGPlayerSpeed()-1.)<.001 && fabs(SGPlayerPitch())<.001 &&
-        !SGHidden(SGKeyLossless) && !SGSingOn();
+        !SGHidden(SGKeyLossless) && !SGSingBlocksAutoDJ();
 }
 
 // The recommendation path already transfers the replayed B envelope.
@@ -1670,7 +1679,7 @@ static void startMixAccent(SPTPlayerState *state) {
     }
     NSDictionary *profile=sg_overlapProfile ?: activeProfile(pair);
     if (sg_preparedStems && !observation && mixPresentationPairsEquivalent(pair,sg_preparePair) &&
-        !SGSingOn() && !SGAutoDJTempoOutputArmed() && [sg_prepareStyle isEqual:SGDJPlayableStyle(pair,profile,YES)]) {
+        !SGSingBlocksAutoDJ() && !SGAutoDJTempoOutputArmed() && [sg_prepareStyle isEqual:SGDJPlayableStyle(pair,profile,YES)]) {
         uint64_t token=[sg_preparedStems[@"token"] unsignedLongLongValue];
         if (SGDJStemStart(token,SGPlayerMusicOutput(),SGPlayerSourceEpoch(),SGAutoDJControlEpochRead(),elapsed)) {
             sg_accentStyle=sg_preparedStems[@"style"];
@@ -2140,7 +2149,7 @@ static void refreshMixPresentation(BOOL checkNewReadyPair) {
             // A moving receipt is independent of both the badge and the
             // style. Do not compensate a paused, skipped or unverified cue.
             if (!sg_balanceAttempted && !observingOnly && !sg_queueEditPending && sg_witnessPrimed &&
-                tempoTransportAvailable(state) && !SGSingOn() &&
+                tempoTransportAvailable(state) && !SGSingBlocksAutoDJ() &&
                 [text(state.playbackId) isEqual:sg_promotedPlaybackID] &&
                 [sg_presentedPair[@"controlRevision"] unsignedLongLongValue]==SGAutoDJControlEpochRead() &&
                 SGAutoDJFollowingIncomingCue([sg_presentedPair[@"nativeOutgoingCueReadback"] boolValue],
@@ -3057,7 +3066,7 @@ static BOOL incomingBadgeVisible(void) {
     double elapsed=now-sg_badgeHandoffAt;
     BOOL same=elapsed>=0 && elapsed<65. && !sg_queueEditPending &&
         SGFlag(SGKeyAutoMix,NO) && SGAutoMixCurrentStyle()==SGAutoMixBeatMatched &&
-        !SGHidden(SGKeyLossless) && !SGSingOn() &&
+        !SGHidden(SGKeyLossless) && !SGSingBlocksAutoDJ() &&
         SGAutoDJControlEpochRead()==[pair[@"controlRevision"] unsignedLongLongValue] &&
         [text(live.playbackId) isEqual:sg_badgeHandoffPlaybackID] &&
         [text(live.sessionID) isEqual:pair[@"sessionID"]] && [text(live.contextURI) isEqual:pair[@"contextURI"]] &&
@@ -3116,7 +3125,8 @@ NSInteger SGAutoDJPlayerBadgeState(void) {
     if (!NSThread.isMainThread) return badge;
     SPTPlayerState *live=SGPlayerState();
     if (!SGFlag(SGKeyAutoMix,NO) ||
-        SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched || SGHidden(SGKeyLossless) || SGSingOn()) {
+        SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched || SGHidden(SGKeyLossless) || SGSingBlocksAutoDJ() ||
+        (SGVitrineDJPlays() && !SGVitrineDJCanMix(live))) {
         lastReady=nil;
         return 0;
     }

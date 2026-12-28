@@ -46,6 +46,7 @@
 #import "SGDJSinging.h"
 #import "SGDJVoice.h"
 #import "VitrineDJ.h"
+#import "Core/SGAutoDJContextPolicy.h"
 
 static NSString *const kDaylist = @"spotify:playlist:37i9dQZF1EP6YuccBxUcC1";
 static NSString *const kSearch = @"spotify:search:";
@@ -1780,6 +1781,18 @@ static void switchNight(void) {
 }
 
 BOOL SGVitrineDJPlays(void) { return isOurs(SGPlayerState()); }
+
+BOOL SGVitrineDJCanMix(SPTPlayerState *state) {
+    if (!NSThread.isMainThread || !SGVitrineDJOn() || !sShow || sWaiting || sWaits ||
+        SGPlayerVoice() || !state.options || inJam(state) || state.options.shufflingContext ||
+        state.options.repeatingTrack || state.options.repeatingContext) return NO;
+    NSString *context = SGURIString(state.contextURI);
+    SPTPlayerTrack *a = state.track, *b = state.future.firstObject;
+    if (![b isKindOfClass:NSClassFromString(@"SPTPlayerTrack")] || ![SGDJQueueKeeper() owns:context] ||
+        !SGAutoDJVitrineOccurrence(context, a.UID) || !SGAutoDJVitrineOccurrence(context, b.UID) ||
+        [a.UID isEqualToString:b.UID]) return NO;
+    return [sShow canMixFrom:SGURIString(a.URI) to:SGURIString(b.URI) inContext:context];
+}
 
 NSString *SGVitrineDJReason(void) {
     SGDJSet *set = sShow.playing;

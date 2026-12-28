@@ -85,12 +85,13 @@ static SGMenuObserver *observer;
             SGAutoDJReportStage(@"mode",[NSString stringWithFormat:@"%@ / %@",metadata[@"automix.mode"] ?: @"unset",metadata[@"automix.mode_on_tracks"] ?: @"unset"]);
     }
     SGTransitionSettings settings={0};
-    BOOL readable=SGTransitionSettingsRead(&settings);
+    BOOL readable=SGTransitionSettingsKept(&settings);
     SGAutoDJReportStage(@"player",[NSString stringWithFormat:@"on=%d playing=%d paused=%d loading=%d queue=%lu settings=%d automix=%d signedIn=%d",
         SGFlag(SGKeyAutoMix,NO),state.isPlaying,state.isPaused,state.isLoading,(unsigned long)state.future.count,readable,settings.automix,SGAccountSignedIn()]);
     if (!SGFlag(SGKeyAutoMix,NO) || !state.isPlaying || !state.track ||
-        SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched || !SGTransitionSettingsRead(&settings) ||
-        !settings.automix || !SGAccountSignedIn()) {
+        SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched || !readable || SGSingBlocksAutoDJ() ||
+        !settings.automix || !SGAccountSignedIn() ||
+        [SGURIString(state.contextURI) hasPrefix:@"spotify:internal:vitrine-dj:"]) {
         self.pairs=nil;
         if (!nativeFallbackOnly) SGAutoDJMenuReady(NO);
         @synchronized(self){ [ahead removeAllObjects]; [menuLeases removeAllObjects]; armedEcho=nil; armedTempo=nil; }

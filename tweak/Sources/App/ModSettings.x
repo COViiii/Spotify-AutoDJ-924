@@ -101,6 +101,8 @@ static UIViewController *modSettingsPage(void) {
     mix.cell = ^UITableViewCell *(UITableView *table) {
         BOOL on = SGFlag(SGKeyAutoMix, NO);
         NSString *mode = !on ? SGL(@"Off") : SGAutoMixCurrentStyle() == SGAutoMixCrossfade ? SGL(@"Crossfade") : SGL(@"Smart AutoDJ");
+        if (on && SGAutoMixCurrentStyle() == SGAutoMixBeatMatched && SGSingBlocksAutoDJ())
+            return CoviMixCard(table, SGL(@"Waiting"), SGL(@"Mixing resumes when Karaoke or Stage finishes processing the audio."));
         return CoviMixCard(table, mode, SGL(@"Mix two songs with a bass swap, a beat roll or a fading echo."));
     };
     [sections addObject:SGSection(nil, @[mix])];

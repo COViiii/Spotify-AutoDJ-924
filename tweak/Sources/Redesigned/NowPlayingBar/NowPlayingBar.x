@@ -22,7 +22,6 @@
 // In the minimized tab bar's row the card docks as it does outside a Jam, and the strip rides above it at
 // its width, on its own pane.
 #import "Core/SGCore.h"
-#import "Core/SGBackdropLuma.h"
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRRestyle.h"
 #import "Redesigned/Kit/SGRRepaint.h"
@@ -683,7 +682,6 @@ static void placeStripGlass(UIView *host, UIView *strip, CGRect card, BOOL above
     UIView *oldFilm = objc_getAssociatedObject(host, &kStripFilmKey);
     if (!strip) {
         if (pane && paneShown(pane)) {
-            SGStopBehind(pane);
             SGRAnimate(SGRMotionExit, ^{ SGRShowGlass(pane, NO); oldFilm.alpha = 0; }, nil);
         }
         return;
@@ -1234,24 +1232,18 @@ void SGRBarWatchButtons(UIStackView *row, UIView *bar) {
     });
 }
 
-// In the row the card keeps the cover, the title and play, as the Music app's does: the device and add
-// buttons stand aside while it is there and come back with the full card, the device button staying when the
-// Tab bar & mini player page's Device button when minimized asks for it (SGRKeyBarInlineConnect). Only what this hid is shown again.
+// Only Next and Like can return when the card expands. The output switcher
+// is hidden in both sizes by BarConnect.x.
 static NSHashTable<UIView *> *sg_tucked;
 
-static UIView *barExtraStackItem(UIView *v, UIView *bar, BOOL *isConnectOut) {
-    if (insideInformationContainer(v, bar)) return nil;
-    NSString *name = v.accessibilityIdentifier;
-    Class cls = v.class;
-    BOOL connect = [name isEqualToString:@"Components.ConnectButtonOutputSwitcher"] ||
-                   SGClassNamed(cls, @"ConnectButtonView") || SGClassNamed(cls, @"ConnectStateView");
-    if (!connect && ![name isEqualToString:@"Components.UI.AddToButton"]) return nil;
-    UIView *item = v;
+static UIView *barLikeStackItem(UIView *bar) {
+    static char kLikeKey;
+    UIView *item = SGFindRemembered(bar, &kLikeKey, ^BOOL(UIView *v) {
+        return [v.accessibilityIdentifier isEqualToString:@"Components.UI.AddToButton"];
+    });
     while (item.superview && item.superview != bar && ![item.superview isKindOfClass:UIStackView.class]) item = item.superview;
     if (![item.superview isKindOfClass:UIStackView.class] || insideInformationContainer(item, bar)) return nil;
-    if (item.bounds.size.width > 64) return nil;
-    if (isConnectOut) *isConnectOut = connect;
-    return item;
+    return item.bounds.size.width <= 64 ? item : nil;
 }
 
 static void syncExpandedNextButton(UIView *bar) {
@@ -1273,7 +1265,6 @@ static void syncExpandedNextButton(UIView *bar) {
 static void tuckExtras(UIView *bar, BOOL tuck) {
     if (!bar) return;
     if (!sg_tucked) sg_tucked = [NSHashTable weakObjectsHashTable];
-    BOOL keepInlineConnect = SGHidden(SGRKeyBarInlineConnect);
     BOOL showNext = showsNext();
     SGRBarNextButton *next = ensureNextButton(bar);
 
@@ -1311,18 +1302,12 @@ static void tuckExtras(UIView *bar, BOOL tuck) {
         }
     }
 
-    // Never touch ConnectStateView inside InformationContainer (the "playing on..." subtitle row):
-    // walking up from it reaches InformationContainer itself and collapses the entire text column.
-    SGForEachView(bar, ^(UIView *v) {
-        BOOL connect = NO;
-        UIView *item = barExtraStackItem(v, bar, &connect);
-        if (!item) return;
-        if (connect && keepInlineConnect) return;
-        if (item.hidden) return;
+    UIView *item = barLikeStackItem(bar);
+    if (item && !item.hidden) {
         item.hidden = YES;
         SGRAnimate(SGRMotionExit, ^{ item.alpha = 0; }, nil);
         [sg_tucked addObject:item];
-    });
+    }
 }
 
 // Brighter than SGRSecondary: what is behind the bar's glass can be a white cover (SGRBarTint), and Clear glass shows more
@@ -1468,27 +1453,6 @@ static void barTextsScrollAgain(void) {
     for (SGRBarText *text in sg_texts) [text scrollAgain];
 }
 
-// The glass is dimmed for what is behind the lines in sight: as high as they are, and as wide as the pages' window, so a
-// swipe to the next page changes nothing. The list keeps other pages beside that window, or hidden in it.
-static void measureText(void) {
-    UIView *glass = sg_cardGlass;
-    if (!glass.window || !SGRBarTint()) return;
-    CGRect part = CGRectNull;
-    for (SGRBarText *text in sg_texts) {
-        if (text.window != glass.window) continue;
-        UIView *pages = text;
-        while (pages && !pages.hidden && ![pages isKindOfClass:UIScrollView.class]) pages = pages.superview;
-        if (!pages || pages.hidden) continue;
-        BOOL two = text.artists.text.length && text.artists.alpha > 0;
-        CGRect lines = [glass convertRect:two ? CGRectUnion(text.title.frame, text.artists.frame) : text.title.frame fromView:text];
-        CGRect window = [glass convertRect:pages.bounds fromView:pages];
-        if (CGRectGetMidX(lines) < CGRectGetMinX(window) || CGRectGetMidX(lines) > CGRectGetMaxX(window)) continue;
-        part = CGRectUnion(part, CGRectMake(window.origin.x, lines.origin.y, window.size.width, lines.size.height));
-    }
-    part = CGRectIntersection(part, glass.bounds);
-    if (!CGRectIsEmpty(part)) SGMeasureBehind(glass, part);
-}
-
 static void placeText(UIView *page) {
     if (!page || sg_placingText) return;
     sg_placingText = YES;
@@ -1545,8 +1509,9 @@ static void placeText(UIView *page) {
 
     // Reflect only the current page's confirmed playback quality. Adjacent swipe pages
     // have titles too, but their files and streaming levels may differ.
-    NSString *currentTitle = SGPlayerState().track.trackTitle;
-    if (artists.length && [title isEqualToString:currentTitle] &&
+    SPTPlayerTrack *current = artists.length ? SGPlayerState().track : nil;
+    NSString *currentTitle = [current respondsToSelector:@selector(trackTitle)] ? current.trackTitle : nil;
+    if ([currentTitle isKindOfClass:NSString.class] && currentTitle.length && [title isEqualToString:currentTitle] &&
         (SGLosslessPlaying() || [SGRPlayerQualityNow() isEqualToString:@"Lossless"])) {
         NSString *lossless = SGL(@"Lossless");
         if (![artists hasSuffix:lossless]) artists = [artists stringByAppendingFormat:@"%@%@", kBullet, lossless];
@@ -1582,7 +1547,6 @@ static void placeText(UIView *page) {
     else place();
     for (UIView *sub in unit.subviews) if (sub != text && sub.alpha > 0) sub.alpha = 0;
     sg_placingText = NO;
-    if (!sg_stylingBar) measureText();
 }
 
 static void placeTexts(UIView *bar) {
@@ -1784,8 +1748,7 @@ void SGRNowPlayingBarFollowTabBar(void) {
 void SGRRefreshNowPlayingBar(void) {
     UIViewController *container = sg_container;
     if (!container.isViewLoaded) return;
-    // The bar's own pass first: BarConnect.x hides or shows the device button in it, and the minimized row then tucks
-    // away one it showed.
+    // The bar applies its button settings before the minimized row tucks away extras.
     UIView *bar = container.childViewControllers.firstObject.viewIfLoaded;
     [bar setNeedsLayout];
     [bar layoutIfNeeded];
@@ -1888,7 +1851,6 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (!container || sg_stylingBar) return;
     if (inPresented(container) || (container.isViewLoaded && inSheet(container.view))) {
         UIVisualEffectView *pane = objc_getAssociatedObject(container.view, &kGlassKey);
-        if (pane) SGStopBehind(pane);
         [pane removeFromSuperview];
         return;
     }
@@ -2010,7 +1972,6 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;
     glass.frame = frame;
-    measureText();
     SGRTintBarGlass(glass);
     SGShapeGlass(glass, radius, compactGlass);
     if (duration) {

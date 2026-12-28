@@ -1,5 +1,5 @@
-// The redesign's now playing bar: the glass card it becomes (NowPlayingBar.x), Spotify's device and
-// Like buttons on that card hidden as their switches say (BarConnect.x), glass behind the bar's and the tab bar's stand-ins while
+// The redesign's now playing bar: the glass card (NowPlayingBar.x), its controls (BarConnect.x),
+// glass behind the bar's and the tab bar's stand-ins while
 // the player opens and closes (BarTransition.x), and the bar's rows in Mod Settings
 // (NowPlayingBarSettings.m). The redesign keeps its own copy of the hide switch and its own key; the
 // native look's lives in Native/NowPlayingBar/.
@@ -7,11 +7,6 @@
 
 @class SGModRow;
 
-#define SGRHideBarConnect @"spotifyglass.redesign.hide.barConnect"   // the device button on the card
-// The device button kept on the card in the minimized tab bar's row (NowPlayingBar.x), off unless set: by
-// default the row has the cover, the title and play alone, as the Music app's. Read each time the card goes
-// into the row, so a change shows the next time the bar minimizes.
-#define SGRKeyBarInlineConnect @"spotifyglass.redesign.nowPlayingBar.inlineConnect"
 // Whether the bar has the Music app's proportions unless told otherwise: slim, with a rounded square cover, and Next in
 // place of the Like button. On an iPhone, and on an iPhone Duo while it is closed; an iPad and an open Duo have room for
 // the larger bar, and so does Reset all settings. `window` is the one the bar is in; nil gives the last answer.
@@ -30,7 +25,7 @@ BOOL SGRIsBarProgressEnabled(void);
 // look's row forces off, takes the button away in both looks.
 #define SGRHideBarLike @"spotifyglass.redesign.nowPlayingBar.hideLike"
 #define SGRBarLikeFlag @"ios-feature-nowplayingbar.add_button"
-// BarConnect.x: hides the device button and, on the tab bar's own card, the Like button as the switches say, and shows again what it hid.
+// BarConnect.x: remove the device button from both mini player sizes and apply the Like preference.
 void SGRBarHideButtons(UIView *bar);
 BOOL SGRBarHidesButton(UIView *item);   // whether it hid `item`, a view in the buttons' row
 // `row`, the bar's buttons, is looked at again on each layout: Spotify adds the Like button after the bar's last pass.

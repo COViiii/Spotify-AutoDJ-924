@@ -144,5 +144,7 @@ typedef NS_ENUM(NSInteger, SGDJTalks) {
 - (void)position:(SGDJNow *)now;
 @property (nonatomic, readonly) BOOL talks;
 @property (nonatomic, readonly) BOOL speaks;      // words, with the song silent under them: until it is heard, the player shows the DJ in its place
+// Only two adjacent songs of this set, with neither the voice nor an intro seek owning their timing.
+- (BOOL)canMixFrom:(NSString *)song to:(NSString *)next inContext:(NSString *)context;
 - (double)heard:(double)position;                 // of the song that plays, which can have started near its singing
 @end

@@ -11,6 +11,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
+#import "CoviPlayerMetrics.h"
 
 // The cover's margin at each side, and what the header takes under the safe area.
 static const CGFloat kCoverMargin = 24, kHeader = 56;
@@ -31,7 +32,9 @@ BOOL SGRPlayerSpacesRows(UIStackView *stack) {
 }
 
 CGFloat SGRPlayerSide(UIStackView *stack) {
-    return SGRPlayerSpacesRows(stack) ? 32 - CGRectGetMinX(stack.frame) : 24;
+    if (!SGRPlayerSpacesRows(stack)) return 24;
+    CGFloat width = CoviPortraitWidth(stack);
+    return (width ? round(width * .08) : 32) - CGRectGetMinX(stack.frame);
 }
 
 static UIView *arrangedOf(UIStackView *stack, UIView *view) {
@@ -136,6 +139,22 @@ void SGRPlayerSpaceRows(UIStackView *stack, UIView *controls) {
     CGFloat cover = stack.frame.size.width + 2 * CGRectGetMinX(stack.frame) - 2 * kCoverMargin;
     CGFloat room = title - stack.window.safeAreaInsets.top - kHeader - cover - kFree;
     CGFloat lift = round(MAX(0, MIN(kMostLift, room))), over = round(lift * kOverControls);
+    CGFloat h = stack.superview.bounds.size.height;
+    if (CoviPortraitWidth(stack) && SGRPlayerVolumeOn() && h > 0 && controls.bounds.size.height > 0 &&
+        CGRectGetMinY(stack.frame) > 0 && !SGRPlayerLyricLineOn()) {
+        static char sliderKey;
+        UIView *slider = SGRFindByIdentifier(bar, @"SPTNowPlayingSliderV2", &sliderKey);
+        CGFloat scrub = slider ? [slider convertPoint:CGPointMake(CGRectGetMidX(slider.bounds), CGRectGetMidY(slider.bounds)) toView:bar].y : 14;
+        CGFloat progressY = CGRectGetMinY(stack.frame) + CGRectGetMinY(bar.frame) + scrub + given;
+        CGFloat playY = CGRectGetMinY(stack.frame) + controls.center.y - 10 + spacingAfter(stack, controls);
+        // A full-bleed cover can extend behind the title. An ordinary square
+        // still needs its own unobstructed band and the grabber above it.
+        CGFloat freeHeight = title - stack.window.safeAreaInsets.top - kHeader;
+        CGFloat space = freeHeight - (SGRPlayerCoverReplaced() ? 200 : cover + 8);
+        CoviRowGaps gaps = CoviGaps(h, progressY, playY, space);
+        lift = gaps.above + gaps.below;
+        over = gaps.above;
+    }
     setSpacing(stack, bar, over);
     setSpacing(stack, controls, lift - over);
 

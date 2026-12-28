@@ -1,4 +1,6 @@
-# Covi Spotify · Beta 30.1 build notes
+# Covi Spotify · Beta 30.2 preview build notes
+
+The 30.2 preview omits Ultra. Links to the 30.1 IPA still refer to that earlier release.
 
 This fork targets Spotify 9.2.4 (920402656). The starting point for the mod is [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with Covi’s R27 changes. Upstream lists 9.2.4 as likely compatible. Covi 30.1 removes the subscription check from its own AutoDJ feature. It leaves the account type unchanged. The iPhone, Watch and extension binaries in the release come from the existing R27 package. The release replaces the mod, display names and primary iPhone icons and uses a new bundle ID. It leaves the original signer’s provisioning out.
 
@@ -13,7 +15,7 @@ python3 scripts/extract-flags.py "/path/to/Spotify-9.2.4.ipa"
 env -u MAKELEVEL gmake -C tweak -j6 all SG_DRIVER=0
 ```
 
-The result is `tweak/.theos/obj/spotifyglass.dylib`. This builds the mod only. The included general-purpose packaging scripts cannot recreate the exact R27 Watch components or the Ultra model from a different base. The diagnostic driver, optional download plugin and inspector are outside this release.
+The result is `tweak/.theos/obj/spotifyglass.dylib`. This builds the mod only. The included general-purpose packaging scripts cannot recreate the exact R27 Watch components from a different base. The diagnostic driver, optional download plugin and inspector are outside this release.
 
 ## Check the download
 
@@ -33,7 +35,7 @@ The public bundle ID is `io.github.coviiii.spotify`. Keep the Watch companion ID
 | Signed-out playback | With mixing enabled, three individual track links led to Spotify’s sign-in prompt. No track started and no Auto mix badge appeared. This is separate from testing a signed-in Free account. |
 | Package | Reopened the IPA and checked 12 unsigned binaries in six bundles. The original Watch executables matched after removing their signatures. No personal provisioning profiles are included. |
 | Open checks | The older SDK compatibility pass compiled 737 files. The stricter nullability check still fails on R27 code that may pass missing values into non-null parameters. The development driver also depends on private diagnostics headers. |
-| Needs a device | Sign-in, live track transitions on Free and Premium, Ultra, AirPlay and Watch pairing after re-signing. |
+| Needs a device | Sign-in, live track transitions on Free and Premium, AirPlay and Watch pairing after re-signing. |
 
 Run the focused checks from the repository root.
 

@@ -901,6 +901,7 @@ static void setOpen(BOOL open, BOOL animated) {
     else if (host.window) sg_playerVisible = YES;
     BOOL styled = SGRPlayerSkinShowing();   // it goes with this change as the lyrics open, and comes with it as they close
     sg_open = open;
+    if (sg_queue) SGRPlayerSourceChanged();
     [NSNotificationCenter.defaultCenter postNotificationName:SGRPlayerLyricsAloneDidChange object:nil];
     syncAwake();
     SGRPlayerLyricsChanged();
@@ -1026,6 +1027,7 @@ static void swap(void) {
     if (!l.ok || !overlay.superview) return;
     setAlone(NO, YES);
     sg_queue = !sg_queue;
+    SGRPlayerSourceChanged();
     l = layoutIn(host);
     [UIView transitionWithView:overlay.stage duration:kLyricsIn options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
                     animations:^{ place(overlay, host, l); } completion:nil];

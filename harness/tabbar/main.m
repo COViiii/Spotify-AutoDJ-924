@@ -434,6 +434,7 @@ static UIView *item(Class cls, NSString *title, NSString *symbol, BOOL active) {
 #pragma mark - what the harness measures
 
 extern CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
+extern BOOL SGRIsBarCompact(UIWindow *window);
 extern void SGRSetTabBarMinimized(BOOL minimized, BOOL animated);
 extern BOOL SGRTabBarMinimized(void);
 // touch.m: a finger's touches, through UIKit's own recognizers.
@@ -617,7 +618,7 @@ static void reportNames(SGHarnessChrome *chrome, NSString *moment) {
     NSLog(@"%@", out);
 }
 
-// Whether the bar and the card agree: minimized, the platter is the 62 pt circle 21 pt in and the card is in
+// Whether the bar and the card agree: minimized, the platter has a 48 or 62 pt circle centered at x = 52 and the card is in
 // its row; expanded, the platter is the whole bar's and the card stands above it. With what the screen shows
 // (the presentation layers) and how many animations are still on the bar, its items and the card.
 static void check(SGHarnessChrome *chrome, NSString *moment) {
@@ -627,7 +628,9 @@ static void check(SGHarnessChrome *chrome, NSString *moment) {
     CGRect circle = [platter convertRect:platter.bounds toView:window];
     CGRect card = SGRNowPlayingCardFrameIn(window, NULL);
     BOOL minimized = SGRTabBarMinimized();
-    BOOL leads = fabs(circle.size.width - 62) < 1 && fabs(circle.origin.x - 21) < 1;
+    CGFloat diameter = SGHidden(SGRKeyNavbarCompact) || SGRIsBarCompact(window) ? 48 : 62;
+    BOOL leads = fabs(circle.size.width - diameter) < 1 && fabs(circle.size.height - diameter) < 1
+        && fabs(CGRectGetMidX(circle) - 52) < 1;
     BOOL docked = CGRectGetMinY(card) > CGRectGetMinY(circle) - 1;
     UIView *moved = chrome.npb.subviews.firstObject;
     CALayer *shown = platter.layer.presentationLayer, *shownCard = moved.layer.presentationLayer;
@@ -1120,11 +1123,9 @@ static void after(double seconds, dispatch_block_t block) {
         BOOL (^rests)(NSArray *, CFTimeInterval) = ^BOOL(NSArray *turns, CFTimeInterval now) { return still(turns); };
         NSArray<UIView *> *(^lines)(void) = ^{
             NSMutableArray *found = [NSMutableArray array];
-            void (^__block look)(UIView *) = ^(UIView *root) {
-                if ([NSStringFromClass(root.class) isEqualToString:@"SGMarqueeLabel"]) [found addObject:root];
-                for (UIView *sub in root.subviews) look(sub);
-            };
-            look(chrome.npb);
+            SGForEachView(chrome.npb, ^(UIView *view) {
+                if ([NSStringFromClass(view.class) isEqualToString:@"SGMarqueeLabel"]) [found addObject:view];
+            });
             return found;
         };
         after(1.5, ^{ checkTurns(chrome, @"the first turn", leaves); });

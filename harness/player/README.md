@@ -177,12 +177,18 @@ come late, out of order, or not at all.
   30, settle and stop with the reader off on a pause, come back on play, and go and come back through the ⋯
   menu's switch to Fluid and back. The log ends with `visualizer checks: n of 7 right -- PASS` or `FAIL`.
 
+- `transport` exercises the production `PlayerControls.x` hooks on five constrained holders carrying the Spotify 9.2.4
+  identifiers. It checks visibility, hit testing, the center of play and the spacing of the skips on initial layout, after
+  Spotify replaces repeat and restores shuffle's alpha, and after layout again. Launch twice, first without
+  `HARNESS_SHOW_MODES` (three controls), then with `SIMCTL_CHILD_HARNESS_SHOW_MODES=1` (five controls). Each run logs
+  `transport default` or `transport opt-in`, followed by `39 of 39 -- PASS` or a failure.
 - `header` is the grabber and the ⋯ of the title row (`PlayerHeader.x`), by a finger's taps (`../tabbar/touch.m`). It
   checks that Spotify's arrow and ⋯ are at alpha 0 and not hidden, that the grabber takes a touch 44 pt high on a view
   that is no control and leaves the name under it alone, that its tap and VoiceOver's escape press the arrow and the ⋯
   presses Spotify's, that title, add and ⋯ stand clear of each other, closed, with the lyrics open and without an add
   button, that a faded header takes no touch, and that both keep their places when Spotify puts the header back on top
-  and lays the title row out at another width. The log ends with `header checks: n of 16 right -- PASS` or `FAIL`.
+  and lays the title row out at another width. It also checks the default controls and empty lyric space,
+  and toggles Show source on a compact phone. The log ends with `header checks: n of m right -- PASS` or `FAIL`.
   The menu's own button over the ⋯ is `harness/system-menu`'s.
 - `dj`, with `HARNESS_DJ=1` and a `HARNESS_REASON`, is the DJ's name in the header (`Shared/VitrineDJ/DJLabels.x`, moved by `PlayerHeader.x`). It checks one line,
   level with the ordinary name and in the middle with its mark, the mark before the name in a right to left launch, the reason for

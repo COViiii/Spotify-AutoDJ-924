@@ -6,6 +6,7 @@
 #import "Shared/Lossless/LosslessQuality.h"
 #import "Shared/Lossless/SGLossless.h"
 #import "SpotifyPrefs.h"
+#import <os/lock.h>
 
 static __weak SPTPreferences *sg_preferences;
 static __weak SPTPreferences *sg_loaded;
@@ -24,16 +25,29 @@ dispatch_queue_t SGSpotifyPreferencesQueue(void) {
     return queue;
 }
 
-static SGSpotifyBlends sg_blends;   // main thread
+// Player callbacks may read off main. Never hold this lock across a call to Spotify.
+static SGSpotifyBlends sg_blends;
+static os_unfair_lock sg_blendLock = OS_UNFAIR_LOCK_INIT;
 
-SGSpotifyBlends SGSpotifyKeptBlends(void) { return sg_blends; }
+SGSpotifyBlends SGSpotifyKeptBlends(void) {
+    os_unfair_lock_lock(&sg_blendLock);
+    SGSpotifyBlends copy = sg_blends;
+    os_unfair_lock_unlock(&sg_blendLock);
+    return copy;
+}
+
+static void keepBlends(SGSpotifyBlends blends) {
+    os_unfair_lock_lock(&sg_blendLock);
+    sg_blends = blends;
+    os_unfair_lock_unlock(&sg_blendLock);
+}
 
 void SGSpotifyReadBlends(void) {
     dispatch_async(SGSpotifyPreferencesQueue(), ^{
         SPTPreferences *preferences = SGSpotifyPreferences();
         if (!preferences) return;
         SGSpotifyBlends blends = {YES, preferences.audioAutomix, preferences.audioCrossfade, preferences.audioCrossfadeTime};
-        dispatch_async(dispatch_get_main_queue(), ^{ sg_blends = blends; });
+        dispatch_async(dispatch_get_main_queue(), ^{ if (preferences == sg_preferences) keepBlends(blends); });
     });
 }
 
@@ -56,7 +70,7 @@ static void reconcileWhenLoaded(void) {
     id made = %orig;
     sg_preferences = made;
     dispatch_async(dispatch_get_main_queue(), ^{
-        sg_blends = (SGSpotifyBlends){0};   // another account's
+        keepBlends((SGSpotifyBlends){0});   // another account's
         dispatch_async(SGSpotifyPreferencesQueue(), ^{ reconcileWhenLoaded(); });
     });
     return made;
@@ -64,17 +78,29 @@ static void reconcileWhenLoaded(void) {
 // The mod's own pages show what was picked at once.
 - (void)setAudioAutomix:(BOOL)on {
     %orig;
-    if (NSThread.isMainThread) sg_blends.automix = on;
+    if (NSThread.isMainThread && self == sg_preferences) {
+        SGSpotifyBlends blends = SGSpotifyKeptBlends();
+        blends.automix = on;
+        keepBlends(blends);
+    }
     SGSpotifyReadBlends();
 }
 - (void)setAudioCrossfade:(BOOL)on {
     %orig;
-    if (NSThread.isMainThread) sg_blends.crossfade = on;
+    if (NSThread.isMainThread && self == sg_preferences) {
+        SGSpotifyBlends blends = SGSpotifyKeptBlends();
+        blends.crossfade = on;
+        keepBlends(blends);
+    }
     SGSpotifyReadBlends();
 }
 - (void)setAudioCrossfadeTime:(NSInteger)milliseconds {
     %orig;
-    if (NSThread.isMainThread) sg_blends.milliseconds = milliseconds;
+    if (NSThread.isMainThread && self == sg_preferences) {
+        SGSpotifyBlends blends = SGSpotifyKeptBlends();
+        blends.milliseconds = milliseconds;
+        keepBlends(blends);
+    }
     SGSpotifyReadBlends();
 }
 %end

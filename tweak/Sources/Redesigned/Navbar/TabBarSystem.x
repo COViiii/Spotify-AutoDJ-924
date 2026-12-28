@@ -311,13 +311,18 @@ static void colorPlatters(UITabBarController *container) {
     SEL get = NSSelectorFromString(@"_background"), set = NSSelectorFromString(@"_setBackground:");
     NSMutableArray<UIView *> *clear = [NSMutableArray array];
     id glass = nil;
+    UIView *previous = nil;
     for (UITab *tab in container.tabs) {
         UIView *button = buttonOf(tab), *platter = platterOf(button);
         if (![platter respondsToSelector:get] || ![platter respondsToSelector:set]) continue;
         setStyle(platter, SGRTabBarStyle());
         // The names take white or black from this view's style alone, which glass sets by what is behind it.
         setStyle(button.superview, SGRTabBarStyle());
-        if ([button isDescendantOfView:container.tabBar]) objc_setAssociatedObject(platter, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // Several tabs normally share a single platter.
+        if (platter == previous) continue;
+        previous = platter;
+        if (objc_getAssociatedObject(platter, &kGlassKey) && [button isDescendantOfView:container.tabBar])
+            objc_setAssociatedObject(platter, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         id own = objc_getAssociatedObject(platter, &kGlassKey) ? nil : ((id (*)(id, SEL))objc_msgSend)(platter, get);
         if (!own) {
             [clear addObject:platter];
@@ -337,8 +342,6 @@ static void colorPlatters(UITabBarController *container) {
     }
     if (!SGRTabBarColor() && !SGRBarTint()) glass = nil;
     UIColor *tint = [glass respondsToSelector:@selector(tintColor)] ? ((UIColor *(*)(id, SEL))objc_msgSend)(glass, @selector(tintColor)) : nil;
-    __weak UITabBarController *weakContainer = container;
-    SGRPlatterTinted = clear.count && glass ? ^{ [weakContainer.view setNeedsLayout]; } : nil;
     for (UIView *platter in clear) {
         // The same glass with another tint has to be set again to show it.
         UIColor *was = objc_getAssociatedObject(platter, &kGlassTintKey);
@@ -395,7 +398,8 @@ static void colorPlatters(UITabBarController *container) {
     %orig;
     // On every pass: Spotify sets its white again as the bar moves between the side and the foot of the screen.
     SGRInkTabBar(self.tabBar);
-    self.tabBar.unselectedItemTintColor = SGRTabBarInk() ?: UIColor.whiteColor;
+    UIColor *ink = SGRTabBarInk() ?: UIColor.whiteColor;
+    if (![self.tabBar.unselectedItemTintColor isEqual:ink]) self.tabBar.unselectedItemTintColor = ink;
     NSString *apart = nil;
     if (@available(iOS 27.0, *)) apart = self.prominentTabIdentifier;
     for (UITab *tab in self.tabs) {

@@ -3,7 +3,7 @@
 // takes Spotify's DJ's place wherever that is started: Home, Search, the player's DJ button and a row in Your Library.
 // A voice says which song starts a set (SGDJVoice.h).
 #import <UIKit/UIKit.h>
-@class SGModSection, UIMenuElement;
+@class SGModSection, UIMenuElement, SPTPlayerState;
 
 #define SGKeyVitrineDJ @"spotifyglass.vitrineDJ"
 // {recent: the songs played lately, oldest first; said, sets and nights: as SGDJMemory.h has them; accounts: what the DJ
@@ -57,6 +57,8 @@ NSString *SGDJWriter(void);
 NSString *SGVitrineDJReason(void);            // why the set that plays was picked, nil when that is not known
 NSArray<UIMenuElement *> *SGVitrineDJMenu(void);
 BOOL SGVitrineDJPlays(void);                  // whether the DJ plays
+// Main queue. Session, ownership, voice and timing checks for this exact pair.
+BOOL SGVitrineDJCanMix(SPTPlayerState *state);
 BOOL SGVitrineDJCanRefuse(void);              // whether the song that plays is one the DJ chose
 void SGVitrineDJRefuse(void);                 // goes on to the next song, and the DJ does not pick this one again
 void SGVitrineDJReasonChanged(void);          // DJLabels.x shows it anew

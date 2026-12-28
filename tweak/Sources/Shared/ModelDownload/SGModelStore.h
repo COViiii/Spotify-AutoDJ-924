@@ -35,7 +35,6 @@ typedef struct {
     // and `folder` is what the log calls it.
     int partCount;
     const int *parts;
-    BOOL bundled; // Read-only resource shipped inside the signed app. Never downloaded or removed.
 } SGModelFiles;
 
 typedef NS_ENUM(NSInteger, SGModelState) {
@@ -45,7 +44,6 @@ typedef NS_ENUM(NSInteger, SGModelState) {
 };
 
 @interface SGModelStore : NSObject
-@property (nonatomic, readonly) BOOL bundled;
 // `models` stays the caller's. `repo` is an address that ends in a slash; `folder` the store's in Application
 // Support/Vitrine; `key` the setting that holds the chosen model's index, the first until one is chosen.
 - (instancetype)initWithModels:(const SGModelFiles *)models count:(NSInteger)count repo:(NSString *)repo folder:(NSString *)folder key:(NSString *)key;

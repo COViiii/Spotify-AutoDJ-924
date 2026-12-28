@@ -179,7 +179,20 @@ static void placeHeading(UIView *header, UIView *branch, BOOL closes) {
     touch.frame = CGRectMake(CGRectGetMidX(row) - width / 2, CGRectGetMaxY(row), width, closes ? kHeadingDrop : 0);
 }
 
-static void placeGrabber(UIView *header) {
+// The ordinary header carries Spotify's source link. A DJ owns its own heading and stays interactive.
+// Only fade this one branch, never hide an arranged view in Spotify's stacks.
+static __weak UIView *sg_source;
+void SGRPlayerSourceChanged(void) {
+    UIView *source = sg_source;
+    if (!source) return;
+    BOOL compact = source.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone
+        && source.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
+    BOOL show = !compact || SGRPlayerQueueOpen() || SGHidden(SGRKeyPlayerShowSource);
+    CGFloat alpha = show ? 1 : 0;
+    if (source.alpha != alpha) source.alpha = alpha;
+}
+
+static void placeGrabber(UIView *header, BOOL ordinary) {
     UIView *close = closeButton(header);
     BOOL closes = shownIn(close, header);
     fade(close, header, YES);
@@ -197,6 +210,10 @@ static void placeGrabber(UIView *header) {
     bar.frame = CGRectMake(round((width - kBarWidth) / 2), kBarMiddle - kBarHeight / 2, kBarWidth, kBarHeight);
 
     UIView *name = SGRFindByIdentifier(header, @"now-playing-navigation-unit-title-label", &kNameKey);
+    if (ordinary && (header.window || !sg_source.window)) {
+        sg_source = [name.superview isKindOfClass:UIControl.class] && name.superview != header ? name.superview : name;
+        SGRPlayerSourceChanged();
+    }
     CGAffineTransform drop = closes ? CGAffineTransformMakeTranslation(0, kNameDrop) : CGAffineTransformIdentity;
     if (name && !CGAffineTransformEqualToTransform(name.transform, drop)) name.transform = drop;
     // At the accessibility text sizes the name is taller than the room under the bar.
@@ -335,7 +352,7 @@ void SGRPlayerTitleRowLaidOut(UIViewController *unit) {
 static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
     UIView *header = unit.viewIfLoaded;
     if (!header) return;
-    placeGrabber(header);
+    placeGrabber(header, watchMenu == SGRPlayerMenuWatch);
     // The AI DJ's header and the ordinary one are both alive after a change of mode: the one on screen counts.
     if (!header.window && sg_header.window) return;
     sg_header = header;

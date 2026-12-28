@@ -418,6 +418,8 @@ void SGRPlayerSkinFollowStyle(void) {}
 NSString *sgr_harnessQuality;
 NSString *SGRPlayerQualityNow(void) { return sgr_harnessQuality; }
 
+@class SGRLook;
+SGRLook *SGRLookNow(void) { return nil; }
 UIFont *SGRLookFont(UIFont *font) { return font; }
 
 // NowPlayingBar.x: what the mini player's rows say until they are set, as on an iPhone.

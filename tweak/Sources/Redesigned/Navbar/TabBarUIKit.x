@@ -58,7 +58,7 @@ BOOL SGRUIKitTabBarOn(void) {
 
 #pragma mark - the mini player's place
 
-static void follow(void);
+static void follow(BOOL force);
 
 API_AVAILABLE(ios(26.0))
 @interface SGRAccessoryPlace : UIView
@@ -74,7 +74,7 @@ static CGFloat sg_placeEdge;   // how far the place stands from the window's sid
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    follow();
+    follow(NO);
 }
 
 // The card brings its own glass, which leaves with it as the player opens. UIKit's would stay behind, empty.
@@ -85,7 +85,7 @@ static CGFloat sg_placeEdge;   // how far the place stands from the window's sid
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) follow();
+    if (self.window) follow(YES);
 }
 
 // The card is not in here: its touches are its own, wherever it stands.
@@ -95,20 +95,26 @@ static CGFloat sg_placeEdge;   // how far the place stands from the window's sid
 
 @end
 
-static void follow(void) {
+static void follow(BOOL force) {
     UIView *place = sg_place;
-    sg_placed = [place convertRect:place.bounds toView:nil];
-    if (!SGRUIKitTabBarMinimized()) sg_placeEdge = CGRectGetMinX(sg_placed);
+    if (!place.window || CGRectIsEmpty(place.bounds)) return;
+    CGRect frame = [place convertRect:place.bounds toView:nil];
+    BOOL minimized = SGRUIKitTabBarMinimized();
+    BOOL switched = minimized != sg_wasMinimized;
+    // The accessory lays out repeatedly during scrolling. Restyling the card lays
+    // its container out in turn, so record the geometry before following it.
+    if (!force && !switched && CGRectEqualToRect(frame, sg_placed)) return;
+    sg_placed = frame;
+    sg_wasMinimized = minimized;
+    if (!minimized) sg_placeEdge = CGRectGetMinX(frame);
     SGRNowPlayingBarFollowTabBar();
-    if (SGRUIKitTabBarMinimized() == sg_wasMinimized) return;
-    sg_wasMinimized = !sg_wasMinimized;
+    if (!switched) return;
     [sg_uikitContainer.view setNeedsLayout];   // UIKit gives the bar new glass, which has to get the color again
 }
 
 // UIKit does not lay the place out where only a view above it moves, as Spotify's Offline message comes in under the bar.
 void SGRUIKitTabBarLaidOut(void) {
-    UIView *place = sg_place;
-    if (place.window && !CGRectEqualToRect([place convertRect:place.bounds toView:nil], sg_placed)) follow();
+    follow(NO);
 }
 
 BOOL SGRUIKitTabBarMinimized(void) {
@@ -138,7 +144,7 @@ void SGRUIKitTabBarLoaded(UITabBarController *container) {
         SGRAccessoryPlace *place = [SGRAccessoryPlace new];
         sg_place = place;
         [place registerForTraitChanges:@[UITraitTabAccessoryEnvironment.class] withHandler:^(__unused id<UITraitEnvironment> view, __unused UITraitCollection *before) {
-            follow();
+            follow(NO);
         }];
         sg_uikitContainer = container;
         SGRUIKitTabBarMinimizeChanged();
@@ -160,8 +166,8 @@ void SGRUIKitTabBarLoaded(UITabBarController *container) {
     if (!sg_made) return;
     [coordinator animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
         [sg_place.window layoutIfNeeded];
-        follow();
-    } completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) { follow(); }];
+        follow(YES);
+    } completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) { follow(YES); }];
 }
 
 - (UIEdgeInsets)_edgeInsetsForChildViewController:(UIViewController *)child insetsAreAbsolute:(BOOL *)absolute {

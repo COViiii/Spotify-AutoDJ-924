@@ -5,10 +5,10 @@
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.1 &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.2 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the unsigned IPA</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
   <a href="#inside-the-app">Screenshots</a> &nbsp; · &nbsp;
   <a href="#all-22-autodj-transitions">22 transitions</a> &nbsp; · &nbsp;
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/issues/new/choose">Feedback &amp; collaboration</a>
@@ -18,7 +18,9 @@
 
 I wanted **Spotify with an Apple Music–style player**. I love opening the lyrics and watching the words light up over the colors of the album cover, then pulling up the queue without leaving the player.
 
-Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, brought in the Ultra karaoke model and AirPlay timing controls, and kept the R27 Apple Watch package.
+Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
+
+**30.2 preview** · The player keeps Previous, Play and Next in the center. Find Shuffle and Repeat in the menu. Lyrics line starts off. The mini player leaves the device picker in the full player. Home shortcuts lose their outlines and the bottom bar keeps its tint when you scroll. AutoDJ can prepare a transition between two confirmed neighbors in a Vitrine DJ set, pausing for introductions and skipped intros.
 
 **New in 30.1** · Covi removed its Premium check for AutoDJ. **You still need to sign in.** Opening tracks while signed out brings up Spotify’s login prompt. Spotify still decides what your account can play, and some pairs may play without a transition. I’d especially love feedback from Free listeners. Live Free playback still needs testing.
 
@@ -57,7 +59,7 @@ These screenshots show the actual settings in Covi Spotify 30.1 on an iPhone sim
   &nbsp; <a href="docs/covi/stage.png"><img src="docs/covi/stage.png" width="30%" alt="Stage venue picker, echo and stereo width"></a>
 </p>
 
-- **Karaoke** lets you switch between Sing along, Original and Vocals only, choose a part and keep backing vocals. The IPA includes the Ultra model. The simulator preview shows the controls without a loaded model.
+- **Karaoke** lets you switch between Sing along, Original and Vocals only, choose a part and keep backing vocals. Choose Best quality, Light, Instruments or Combined. Starting with 30.2, Ultra is no longer bundled.
 - **Stage** places the voice and band around you. Choose Studio, Club, Concert hall or Open air, then adjust echo, stereo width and optional AirPods head tracking.
 - **AirPlay calibration** remembers lyric timing for each speaker or group. Tap along to calibrate or enter a delay. Vocal processing over AirPlay is experimental.
 - **Playback** has per-song speed and pitch settings, matched local lossless playback, headphone profiles and output presets. Adjust gain, limiter threshold, release and channel balance separately.
@@ -136,7 +138,7 @@ Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-Au
 
 The package targets iOS 16.1 or later. Live Activities need iOS 17. The glass redesign is built for iOS 26 and later. Some new controls use English in other languages.
 
-**Beta notes** · Editing the queue can interrupt a mix. Live playback on Free and Premium, Ultra processing, AirPlay and Watch login still need device checks on this revision. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
+**Beta notes** · Editing the queue can interrupt a mix. Live playback on Free and Premium, AirPlay and Watch login still need device checks on this revision. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
 
 ## What would you change?
 

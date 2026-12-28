@@ -14,7 +14,8 @@ typedef enum {
     SGAutoDJContextArtist,
     SGAutoDJContextCollection,
     SGAutoDJContextStation,
-    SGAutoDJContextTrackList
+    SGAutoDJContextTrackList,
+    SGAutoDJContextVitrineDJ   // local set, never a catalogue or an initial Play preparation
 } SGAutoDJContextKind;
 
 static inline int SGAutoDJContextNeedsOrderedCatalogueRows(SGAutoDJContextKind kind) {
@@ -55,6 +56,15 @@ static inline int SGAutoDJContextHex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
+static inline int SGAutoDJContextUUID(const char *bytes, size_t length) {
+    if (!bytes || length != 36) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        int dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? bytes[i] != '-' : !SGAutoDJContextHex(bytes[i])) return 0;
+    }
+    return 1;
+}
+
 // Usernames and genre names are URI components. Keep their exact wire spelling.
 static inline int SGAutoDJContextComponent(const char *bytes, size_t length) {
     if (!length || length > 255) return 0;
@@ -73,6 +83,8 @@ static inline SGAutoDJContextKind SGAutoDJContextKindBytes(const char *bytes, si
         return SGAutoDJContextID(bytes, length) ? SGAutoDJContextArtist : SGAutoDJContextUnsupported;
     if (!SGAutoDJConsumeContextPrefix(&bytes, &length, "spotify:")) return SGAutoDJContextUnsupported;
 
+    if (SGAutoDJConsumeContextPrefix(&bytes, &length, "internal:vitrine-dj:"))
+        return SGAutoDJContextUUID(bytes, length) ? SGAutoDJContextVitrineDJ : SGAutoDJContextUnsupported;
     const int station = SGAutoDJConsumeContextPrefix(&bytes, &length, "station:");
     SGAutoDJContextKind kind = SGAutoDJContextUnsupported;
     if (SGAutoDJConsumeContextPrefix(&bytes, &length, "album:")) kind = SGAutoDJContextAlbum;
@@ -120,6 +132,16 @@ static inline SGAutoDJContextKind SGAutoDJContextKindForURI(id value) {
     NSData *utf8 = [value dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
     return SGAutoDJContextKindBytes((const char *)utf8.bytes, utf8.length);
 }
+// The DJ stamps a fresh occurrence UUID after its session address. A listener
+// insertion or a row carried over from another session has no such authority.
+static inline BOOL SGAutoDJVitrineOccurrence(NSString *context, NSString *uid) {
+    if (SGAutoDJContextKindForURI(context) != SGAutoDJContextVitrineDJ ||
+        ![uid isKindOfClass:NSString.class] || uid.length != context.length + 37 ||
+        ![uid hasPrefix:context] || [uid characterAtIndex:context.length] != ':') return NO;
+    NSData *suffix = [[uid substringFromIndex:context.length + 1] dataUsingEncoding:NSUTF8StringEncoding];
+    return SGAutoDJContextUUID((const char *)suffix.bytes, suffix.length);
+}
+
 static inline NSString *SGAutoDJArtistIDForContextURI(NSString *uri) {
     if (SGAutoDJContextKindForURI(uri) != SGAutoDJContextArtist) return nil;
     NSUInteger start = [uri hasPrefix:@"spotify:artist:"] ? 15 : sizeof(SGAutoDJArtistListPrefix)-1;

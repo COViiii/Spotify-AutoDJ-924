@@ -24,9 +24,7 @@ static BOOL untestedChip(void) {
 @implementation SGSingModelPicker
 
 - (instancetype)initWithChange:(void (^)(void))changed {
-    NSArray *titles = SGSingUltraAvailable() ? @[@"Full", @"Light", @"Stems", @"Combo", @"Ultra"]
-                                           : @[@"Best quality", @"Light", @"Instruments", @"Combined"];
-    return [super initWithStore:SGSingModels() titles:titles name:@"Voice model" changed:changed];
+    return [super initWithStore:SGSingModels() titles:@[@"Best quality", @"Light", @"Instruments", @"Combined"] name:@"Voice model" changed:changed];
 }
 
 // With the old model, its update reads as the model's download, worded as an update.
@@ -34,7 +32,6 @@ static BOOL untestedChip(void) {
 - (NSString *)missing { return SGSingOSSupported() ? nil : SGSingMissing(); }
 
 - (NSString *)summaryOf:(NSInteger)model {
-    if (model == SGSingModelUltra) return SGL(@"Mel-RoFormer Instrumental FT, included with Covi Spotify");
     if (chip() && (model == SGSingModelLight || model == SGSingModelFull)) {
         BOOL light = model == SGSingModelLight, old = untestedChip();
         if (light && !old) return SGL(@"A small model. The music dips under the voice");
@@ -52,7 +49,7 @@ static BOOL untestedChip(void) {
 // (harness/sing/README.md); the light one scored under the full one on speech and was heard to be well under. A rank,
 // not a measure, so three steps. No speed: none of them is timed on an iPhone but Light, which was no faster than the full one.
 - (NSString *)meterTitle { return SGL(@"Voice removal"); }
-- (NSInteger)stepsOf:(NSInteger)model { return model == SGSingModelUltra || model == SGSingModelFull || model == SGSingModelCombined ? 3 : model == SGSingModelStems ? 2 : 1; }
+- (NSInteger)stepsOf:(NSInteger)model { return model == SGSingModelFull || model == SGSingModelCombined ? 3 : model == SGSingModelStems ? 2 : 1; }
 - (NSString *)wordOf:(NSInteger)model {
     return SGL([self stepsOf:model] == 3 ? @"Cleanest" : model == SGSingModelStems ? @"Clean" : @"Least clean");
 }

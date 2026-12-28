@@ -444,8 +444,10 @@ static id<SPTPlayer> player(void) {
 - (void)placeBar:(CGFloat)y left:(CGFloat)left right:(CGFloat)right {
     _scrubber.frame = CGRectMake(left, y - kBarTouch / 4, right - left, kBarTouch);
     // In the middle between the artist and the bar.
-    CGFloat sung = [SGRLyricLineView rowHeight];
-    _line.frame = CGRectMake(left, round((CGRectGetMaxY(_head.frame) - kHeadUnder + y - sung) / 2), right - left, sung);
+    if (_line) {
+        CGFloat sung = [SGRLyricLineView rowHeight];
+        _line.frame = CGRectMake(left, round((CGRectGetMaxY(_head.frame) - kHeadUnder + y - sung) / 2), right - left, sung);
+    }
     [_scrubber layoutIfNeeded];
     CGRect played = [_scrubber convertRect:_scrubber.played.frame toView:_controls];
     [_chorus placeAt:CGPointMake(CGRectGetMidX(_scrubber.frame), CGRectGetMidY(played)) like:_scrubber.played];
@@ -623,9 +625,9 @@ static id<SPTPlayer> player(void) {
     if ([self linesOverControls]) return;
     SPTPlayerOptions *options = SGPlayerState().options;
     [self showMode:_shuffle on:options.shufflingContext symbol:@"shuffle"
-              from:SGHidden(SGRKeyPlayerHideShuffle) ? nil : shuffleControl()];
+              from:SGEnabled(SGRKeyPlayerHideShuffle) ? nil : shuffleControl()];
     [self showMode:_repeat on:options.repeatingContext || options.repeatingTrack symbol:options.repeatingTrack ? @"repeat.1" : @"repeat"
-              from:SGHidden(SGRKeyPlayerHideRepeat) ? nil : repeatControl()];
+              from:SGEnabled(SGRKeyPlayerHideRepeat) ? nil : repeatControl()];
 }
 
 - (void)showMode:(SGRGlyphButton *)button on:(BOOL)on symbol:(NSString *)symbol from:(UIControl *)control {

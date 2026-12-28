@@ -232,8 +232,42 @@ static void clubReplay(NSString *path) {
     CHECK([source isEqual:[NSData dataWithContentsOfFile:path]]);
 }
 
+static void vitrineSet(void) {
+    NSString *context=@"spotify:internal:vitrine-dj:2AA331C8-B610-45AA-B95F-88130BE5898C";
+    NSString *a=[context stringByAppendingString:@":932DCA95-182F-4D96-94D6-605EAF55E2A3"];
+    NSString *b=[context stringByAppendingString:@":25EDE4C3-EA11-4B4F-B06B-2B24420A51B8"];
+    CHECK(SGAutoDJContextKindForURI(context)==SGAutoDJContextVitrineDJ);
+    CHECK(!SGAutoDJContextIsCatalogue(SGAutoDJContextKindForURI(context)));
+    CHECK(SGAutoDJContextKindForURI(a)==SGAutoDJContextUnsupported);
+    CHECK(SGAutoDJContextKindForURI(@"spotify:internal:vitrine-dj:2AA331C8-B610-45AA-B95F-88130BE5898Z")==SGAutoDJContextUnsupported);
+    CHECK(!SGAutoDJVitrineOccurrence(context,[b stringByReplacingOccurrencesOfString:@"2AA3" withString:@"3AA3"]));
+    CHECK(!SGAutoDJVitrineOccurrence(context,[b stringByAppendingString:@"X"]));
+    NSMutableDictionary *s=[@{@"sessionID":@"sid",@"contextURI":context,@"playbackID":@"playing-A",
+        @"uri":A,@"uid":a,@"nextURI":B,@"nextUID":b,@"controlRevision":@7,
+        @"currentPairOnly":@YES,@"vitrineDJPair":@YES} mutableCopy];
+    NSData *current=row(A,a,@{@"context_uri":context,@"iteration":@"0"});
+    NSData *next=row(B,b,@{@"context_uri":context,@"iteration":@"0"});
+    NSMutableDictionary *(^receipt)(NSArray *)=^NSMutableDictionary *(NSArray *rows) {
+        NSMutableDictionary *w=[SGAutoDJOrderedQueueDecode(queue(rows,current),A,a,NULL) mutableCopy];
+        w[@"acceptedGeneration"]=@1; w[@"receivedAt"]=@10;
+        w[@"boundIdentity"]=@[@"sid",context,@"playing-A",A,a,@7];
+        return w;
+    };
+    NSMutableDictionary *w=receipt(@[next]);
+    CHECK([SGAutoDJOrderedCurrentPairAdmission(w,s,10)[@"allowed"] boolValue]);
+    CHECK(![SGAutoDJOrderedCurrentPairAdmission(w,s,12)[@"allowed"] boolValue]);
+    s[@"vitrineDJPair"]=@NO;
+    CHECK(![SGAutoDJOrderedCurrentPairAdmission(w,s,10)[@"allowed"] boolValue]);
+    s[@"vitrineDJPair"]=@YES;
+    CHECK(![SGAutoDJOrderedCurrentPairAdmission(receipt(@[next,next]),s,10)[@"allowed"] boolValue]);
+    CHECK(![SGAutoDJOrderedCurrentPairAdmission(receipt(@[row(B,b,@{@"context_uri":A})]),s,10)[@"allowed"] boolValue]);
+    NSData *inserted=provided(track(B,b,@{@"manually_queued":@"true"}),@"queue",@[],@[]);
+    CHECK(![SGAutoDJOrderedCurrentPairAdmission(receipt(@[inserted]),s,10)[@"allowed"] boolValue]);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        vitrineSet();
         clubSynthetic();
         if (argc==2) clubReplay(@(argv[1]));
         printf("club queue SG_DRIVER=%d, %u checks, %u failures, R26 replay %s\n",

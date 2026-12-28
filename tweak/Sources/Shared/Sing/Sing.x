@@ -661,7 +661,7 @@ static const CFTimeInterval kLinesGoneAfter = 1;
 static CFAbsoluteTime sg_linesReadAt;
 static int sg_stagesShown;
 static int sg_instrumentsShown;   // SGSingInstrumentsShown
-static BOOL sg_resting;
+static _Atomic BOOL sg_resting;
 
 // Whether the model is wanted for sound that comes up and is not kept (modelNeeded).
 static BOOL sg_modelNeeded = YES;
@@ -877,6 +877,12 @@ BOOL SGSingRuns(void) {
 
 BOOL SGSingChangesSound(void) {
     return SGSingOn() || (SGStageOn() && !sg_resting);
+}
+
+BOOL SGSingBlocksAutoDJ(void) {
+    SGSingEngine *engine = atomic_load_explicit(&sg_engine, memory_order_acquire);
+    if (!engine) return NO;
+    return (SGSingEngineOn(engine) && !sg_resting) || SGSingEngineSeparating(engine) || SGSingEngineLead(engine) > 0;
 }
 
 // Karaoke or the stage switched on or off: a fresh try, whatever stopped it before.

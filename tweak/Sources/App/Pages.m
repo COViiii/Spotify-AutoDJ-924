@@ -263,8 +263,8 @@ UIViewController *SGPlayerSettingsPage(void) {
     // The redesign's page leads with a card of its player and the background's control, the background's
     // rows and the controls among these. The mini player's settings are on Tab bar & mini player.
     if (!native) return SGRPlayerSettingsPage(@[speed, sleepTimerSection()],
-        SGSection(@"On the player", @[SGNeedsRestart(SGShownRow(@"Shuffle", nil, SGRKeyPlayerHideShuffle)),
-                                      SGNeedsRestart(SGShownRow(@"Repeat", nil, SGRKeyPlayerHideRepeat)), video, tilt]),
+        SGSection(@"On the player", @[SGNeedsRestart(SGHiddenAtFirstRow(@"Shuffle", nil, SGRKeyPlayerHideShuffle)),
+                                      SGNeedsRestart(SGHiddenAtFirstRow(@"Repeat", nil, SGRKeyPlayerHideRepeat)), video, tilt]),
         @[taps, pip, lossless]);
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:speed, sleepTimerSection(), taps, SGSection(nil, @[
         SGWithTile(SGIndexedPageRow(@"Queue & devices", ^UIViewController *{ return SGQueueSettingsPage(); }), @"text.line.first.and.arrowtriangle.forward", UIColor.systemIndigoColor),

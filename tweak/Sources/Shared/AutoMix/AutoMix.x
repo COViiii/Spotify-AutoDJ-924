@@ -30,7 +30,6 @@ BOOL SGTransitionSettingsRead(SGTransitionSettings *settings) {
 }
 
 BOOL SGTransitionSettingsKept(SGTransitionSettings *settings) {
-    SGSpotifyReadBlends();
     SGSpotifyBlends kept = SGSpotifyKeptBlends();
     *settings = (SGTransitionSettings){kept.automix, kept.crossfade, kept.milliseconds};
     return kept.known;

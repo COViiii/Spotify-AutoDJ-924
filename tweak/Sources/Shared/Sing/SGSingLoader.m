@@ -431,7 +431,6 @@ static void startCPU(void) {
     sg_cpuLoad = startLoad(voiceURLs(), NO, SGSingLoaderCPUDeadline, ^(NSArray<MLModel *> *models, NSError *error) {
         sg_cpuLoad = nil;
         sg_separator = models ? [[SGSingSeparator alloc] initWithModels:models] : nil;
-        sg_separator.isolateSolo = [voiceURLs().firstObject.lastPathComponent isEqualToString:@"separator-ultra.mlmodelc"];
         if (sg_separator) {
             sg_state = SGSingLoaderReady;
         } else {

@@ -156,6 +156,9 @@ BOOL SGStageOn(void);
 // Whether the song is not Spotify's own sound now, or may stop being it with no switch flipped: Karaoke is on, or the stage is
 // and does not rest. For Lossless, which plays its file only over the song as it is.
 BOOL SGSingChangesSound(void);
+// A resting mic with no buffered lead leaves Spotify's playback clock alone.
+// Still wait through preparation, separation and any lead left after a switch.
+BOOL SGSingBlocksAutoDJ(void);
 // The Stage page came on screen with Stage on, or left it: the engine separates meanwhile whatever is on the stage, so
 // the first part dragged is heard at once. Each YES is followed by its NO.
 void SGStageShown(BOOL shown);
@@ -213,11 +216,9 @@ typedef NS_ENUM(NSInteger, SGSingModelKind) {
     SGSingModelLight,   // separator-light.mlmodelc, 31 MB: Mini-BS-RoFormer-18M's vocals, for chips before the A14
     SGSingModelStems,   // separator-stems.mlmodelc, 22 MB: SCNet's vocals, drums and bass
     SGSingModelCombined,   // the full one, then Instruments on what it leaves: both files, 232 MB
-    SGSingModelUltra,      // optional read-only vocal model, included with Covi
 };
 // The store under everything below (Shared/ModelDownload/SGModelStore.h).
 SGModelStore *SGSingModels(void);
-BOOL SGSingUltraAvailable(void);
 SGSingModelKind SGSingChosenModel(void);
 // Stored, a running download stopped (it keeps what came in for when its model is chosen again), and announced.
 void SGSetSingChosenModel(SGSingModelKind kind);

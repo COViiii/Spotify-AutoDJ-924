@@ -414,6 +414,96 @@ static UIView *glyphButton(UIView *parent, CGRect frame, NSString *symbol, NSStr
     return button;
 }
 
+// The production transport hooks run on five *real arranged slots*, not the illustration the
+// other player scenarios use. The identifiers and play wrapper are those of Spotify 9.2.4.
+// Keep the buttons the measured 56 / 64 / 56 pt and constrain them inside their holders, so
+// a later layout can expose regressions in both the transform and the hit test.
+static UIView *transportButton(UIView *holder, NSUInteger index) {
+    NSArray *names = @[@"Components.UI.ShuffleButton", @"SPTNowPlayingPreviousTrackButton", @"SPTNowPlayingPlayButton",
+                       @"SPTNowPlayingNextTrackButton", @"Nowplaying-RepeatButton"];
+    CGFloat size = index == 2 ? 64 : index == 1 || index == 3 ? 56 : 44;
+    CGRect frame = CGRectMake(0, 0, size, size);
+    UIView *button;
+    if (index == 2) {
+        button = box(holder, _TtC28EncoreConsumerMobile_BaseKit14PlayButtonView.class, frame, names[index]);
+        UIView *tap = box(button, UIButton.class, frame, nil);
+        box(tap, UIImageView.class, frame, nil).backgroundColor = UIColor.whiteColor;
+    } else if (index == 1 || index == 3) {
+        button = box(holder, MockEncoreButton.class, frame, names[index]);
+        box(button, UIView.class, frame, nil).userInteractionEnabled = NO;
+    } else {
+        button = glyphButton(holder, frame, index ? @"repeat" : @"shuffle", names[index]);
+    }
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [button.centerXAnchor constraintEqualToAnchor:holder.centerXAnchor],
+        [button.centerYAnchor constraintEqualToAnchor:holder.centerYAnchor],
+        [button.widthAnchor constraintEqualToConstant:size],
+        [button.heightAnchor constraintEqualToConstant:size],
+    ]];
+    return button;
+}
+
+static void transportCheck(UIView *host) {
+    UIStackView *row = [[UIStackView alloc] initWithFrame:CGRectInset(host.bounds, 24, 0)];
+    row.distribution = UIStackViewDistributionFillEqually;
+    row.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [host addSubview:row];
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 5; ++i) {
+        UIView *slot = [UIView new];
+        [row addArrangedSubview:slot];
+        [buttons addObject:transportButton(slot, i)];
+    }
+    [row layoutIfNeeded];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        BOOL shown = getenv("HARNESS_SHOW_MODES") != NULL;
+        __block NSUInteger count = 0, pass = 0;
+        void (^check)(BOOL, NSString *) = ^(BOOL ok, NSString *what) {
+            count++;
+            pass += ok;
+            if (!ok) NSLog(@"[harness] transport WRONG %@", what);
+        };
+        CGPoint (^center)(UIView *) = ^CGPoint(UIView *v) {
+            return [v convertPoint:CGPointMake(CGRectGetMidX(v.bounds), CGRectGetMidY(v.bounds)) toView:host];
+        };
+        for (NSUInteger cycle = 0; cycle < 3; ++cycle) {
+            if (cycle == 1) {
+                // Spotify may restore alpha or replace repeat after layout, without a second pass.
+                buttons[0].alpha = 1;
+                [buttons[4] removeFromSuperview];
+                buttons[4] = transportButton(row.arrangedSubviews.lastObject, 4);
+                [row layoutIfNeeded];
+            }
+            if (cycle == 2) {
+                [row setNeedsLayout];
+                [row layoutIfNeeded];
+                [(UIViewController *)host.nextResponder viewDidLayoutSubviews];
+            }
+            check(row.arrangedSubviews.count == 5, @"all five slots remain arranged");
+            for (NSUInteger i = 0; i < 5; i++) {
+                UIView *b = buttons[i];
+                BOOL visible = shown || (i > 0 && i < 4);
+                check(!b.hidden && (visible ? b.alpha > 0.99 : b.alpha == 0 && b.accessibilityElementsHidden),
+                      [NSString stringWithFormat:@"%@ visibility on pass %lu", b.accessibilityIdentifier, (unsigned long)cycle]);
+                CGPoint point = center(b);
+                UIView *hit = [host hitTest:point withEvent:nil];
+                check(([hit isDescendantOfView:b] && b.userInteractionEnabled) == visible,
+                      [NSString stringWithFormat:@"%@ hit test on pass %lu", b.accessibilityIdentifier, (unsigned long)cycle]);
+            }
+            CGFloat play = center(buttons[2]).x, left = play - center(buttons[1]).x, right = center(buttons[3]).x - play;
+            check(fabs(play - CGRectGetMidX(host.bounds)) < 1 && fabs(left - right) < 1, @"play stays centered and skips are symmetric");
+            CGFloat width = row.bounds.size.width;
+            CGFloat screen = host.window.bounds.size.width;
+            CGFloat target = screen >= 350 && screen <= 460 && host.window.bounds.size.height >= 2 * screen ? round(screen * .272) : 106;
+            CGFloat reach = shown ? width / 5 : MAX(width / 4, MIN(target, width / 3));
+            check(fabs(left - reach) < 1, [NSString stringWithFormat:@"skip offset %.1f, expected %.1f", left, reach]);
+        }
+        NSLog(@"[harness] transport %@ %lu of %lu -- %@", shown ? @"opt-in" : @"default", (unsigned long)pass, (unsigned long)count,
+              pass == count ? @"PASS" : @"FAIL");
+    });
+}
+
 static UIFont *nameFont(UITraitCollection *traits) {
     return [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:[UIFont boldSystemFontOfSize:13] compatibleWithTraitCollection:traits];
 }
@@ -822,9 +912,12 @@ static UIViewController *playerPage(void) {
     played.layer.cornerRadius = 3;
 
     UIView *controls = box(bottom, UIView.class, CGRectMake(0, 104, W, 88), nil);
-    glyphButton(controls, CGRectMake(W / 2 - 130, 20, 48, 48), @"backward.fill", nil);
-    glyphButton(controls, CGRectMake(W / 2 - 24, 14, 48, 60), @"pause.fill", nil);
-    glyphButton(controls, CGRectMake(W / 2 + 82, 20, 48, 48), @"forward.fill", nil);
+    if ([scenario() isEqualToString:@"transport"]) transportCheck(controls);
+    else {
+        glyphButton(controls, CGRectMake(W / 2 - 130, 20, 48, 48), @"backward.fill", nil);
+        glyphButton(controls, CGRectMake(W / 2 - 24, 14, 48, 60), @"pause.fill", nil);
+        glyphButton(controls, CGRectMake(W / 2 + 82, 20, 48, 48), @"forward.fill", nil);
+    }
 
     if (hasVolume) {
         UIView *volume = box(bottom, UIView.class, CGRectMake(0, 192, W, 44), nil);
@@ -939,6 +1032,7 @@ static UIViewController *playerPage(void) {
     else if ([scenario() isEqualToString:@"switch"]) [self runSwitchChecks:(UIStackView *)bottom chips:floatingView progress:track];
     else if ([scenario() isEqualToString:@"visualiser"]) [self runVisualiserChecks];
     else if ([scenario() isEqualToString:@"header"]) [self runHeaderChecks];
+    else if ([scenario() isEqualToString:@"transport"]) { /* transportCheck already scheduled */ }
     else if ([scenario() isEqualToString:@"dj"]) [self runDJChecks];
     else if ([scenario() isEqualToString:@"voice"]) [self runVoiceChecks:player];
     else if ([scenario() isEqualToString:@"refuse"]) [self runRefuseChecks];
@@ -3155,7 +3249,19 @@ static BOOL seeksBetween(SGRKaraokeView *lyrics, UIView *host, CGFloat top, CGFl
         check(@"grabber", touch.bounds.size.height >= 44 && touch.bounds.size.width >= 44 && ![touch isKindOfClass:UIControl.class],
               [NSString stringWithFormat:@"a touch on it lands on a %@ %.0fx%.0f, no control", touch.class, touch.bounds.size.width, touch.bounds.size.height]);
         CGPoint name = CGPointMake(CGRectGetMidX(at), CGRectGetMinY(onScreen(header)) + 30);
-        check(@"name", [window hitTest:name withEvent:nil] != touch, @"a touch on the name under it is not the grabber's");
+        check(@"name", [window hitTest:name withEvent:nil] != touch, @"the grabber stops above the source");
+        if (header.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone
+            && header.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact && !getenv("HARNESS_DJ")) {
+            UIView *source = find(@"now-playing-navigation-unit-title-label");
+            check(@"source", source && source.alpha == 0, @"the default compact header leaves the cover clear");
+            SGSetEnabled(SGRKeyPlayerShowSource, YES);
+            SGRPlayerSourceChanged();
+            check(@"source", source.alpha == 1, @"Show source restores the heading immediately");
+            SGSetEnabled(SGRKeyPlayerShowSource, NO);
+            SGRPlayerSourceChanged();
+        }
+        check(@"controls", SGEnabled(SGRKeyPlayerHideShuffle) && SGEnabled(SGRKeyPlayerHideRepeat), @"both modes default to the menu");
+        check(@"lyrics", !SGRPlayerLyricLineOn() && SGRPlayerLyricLineRoom() == 0, @"no line or slot by default");
         SGHarnessTap(window, middle(bar));
 
         CGRect row = onScreen(add.superview), a = onScreen(add), m = onScreen(more), t = onScreen(title);
@@ -3748,8 +3854,24 @@ static BOOL seeksBetween(SGRKaraokeView *lyrics, UIView *host, CGFloat top, CGFl
 __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"spotifyglass.redesign"];
     if ([scenario() isEqualToString:@"visualiser"]) [NSUserDefaults.standardUserDefaults setInteger:4 forKey:@"spotifyglass.redesign.player.background"];
+    if ([scenario() isEqualToString:@"transport"]) {
+        NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+        [store removeObjectForKey:SGKeyStock];
+        for (NSString *key in @[SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat]) {
+            if (getenv("HARNESS_SHOW_MODES")) [store setBool:NO forKey:key];
+            else [store removeObjectForKey:key];
+        }
+    }
+    if ([scenario() isEqualToString:@"header"]) {
+        for (NSString *key in @[SGRKeyPlayerShowSource, SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat, SGKeyStock])
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    }
+    // The switch scenario exercises the optional row. Other launches use Covi's default.
     if ([scenario() isEqualToString:@"switch"]) {
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:SGRKeyPlayerLyricLine];
         [NSUserDefaults.standardUserDefaults setBool:!getenv("HARNESS_SWITCH") forKey:@"lyricsButtonNPVEnabled"];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPlayerLyricLine];
     }
     if ([scenario() isEqualToString:@"still"] || [scenario() isEqualToString:@"fill"]) {
         NSUserDefaults *store = NSUserDefaults.standardUserDefaults;

@@ -1252,10 +1252,10 @@ Redesigned:
                   the Mac against harness/tabbar/ (`mini`; a tap on the leading circle `tap`, real flings that turn
                   the bar half way `turns`, a minimize from inside Spotify's own animations `nested`, every frame of
                   the move sampled `motion`), the scroll's steps checked by harness/tabbar/minimize-check.c
-    NowPlayingBar/ the glass now playing bar (NowPlayingBar.x), with Spotify's device button on it hidden on request
-                  (BarConnect.x, its own key and its own row on the Tab bar & mini player page, apart from the native look's). On an iPhone, and
+    NowPlayingBar/ the glass now playing bar (NowPlayingBar.x). BarConnect.x hides the arranged device control in both sizes,
+                  leaving output selection to the full-screen player. On an iPhone, and
                   an iPhone Duo while it is closed (SGRBarSlim), it is 48 pt high with a rounded square cover of 32 pt, and its
-                  buttons are the device, play and Next; the Like button is an option, and the progress line stands in 24 pt from
+                  buttons are Play and Next; the Like button is an option, and the progress line stands in 24 pt from
                   each end. These are defaults: Compact mini player (not at the accessibility text sizes, where Spotify's card grows),
                   Artwork shape, Next button and Like button say otherwise, and Reset all settings, an iPad and an open Duo have the 56 pt card with Spotify's buttons and cover. The card's text is the Music
                   app's, the title over the artists with no device line, drawn inside Spotify's own text on each swipe page
@@ -1264,18 +1264,14 @@ Redesigned:
                   title over artists, and both are read. Above the bar the card is as wide as the glass bar's row under it
                   (SGRTabBarGlassRow, 21 pt in from each side where Spotify keeps 8; below iOS 26 no wider than that row or 360 pt, SGRTabPinnedCardWidth), as the Music app's mini player is. On an open iPhone Duo
                   it is wider and in the middle, and half open it stays on the half where Spotify puts it, as wide as that leaves. In the minimized row
-                  the card drops its device and add buttons, faded out as it heads there and back in as it leaves. The compact card keeps both lines in the row, the 56 pt one only the title. In a Jam the
+                  the card drops Next and the optional Like button, fading them in again as it leaves. The compact card keeps both lines in the row, the 56 pt one only the title. In a Jam the
                   glass stays on the track and Spotify's Jam strip gets a pane of the same glass above it, and the fade under
                   the bars reaches above the strip while the card is above the bar; in the minimized row the card docks as it does outside a Jam and the strip
                   rides above it at its width (harness/tabbar/, jam). Another hat on the bar keeps the card above the tab bar.
-                  While something bright is behind a pane, its glass is darkened by SGRBarDim, 45%, so that the artists' line
-                  reads over a white cover (UIKit's luminance trackers under the pane, for the card a row of them close around its
-                  two lines, so one cover there is enough, Core/SGBackdropLuma.m; always darkened where UIKit has none): at 82% white
-                  it has 5:1 there, against 1.8:1 at 65% on the system's own glass (9.2.10, iOS 27); with Clear glass or Increase
-                  Contrast it is 90% white. From iOS 26 the dark is the
-                  glass's own tint (SGRBarTint, Navbar/TabBarColor.m), the same in the card, the Jam strip, the tab bar, the search
-                  fields docked beside it, the stand-ins and the player's morph; below it SGRDarkenGlass's layer
-                  Buttons in the cover's color (Player/PlayerCoverAccent.x) paints the card's lit device and like buttons too
+                  The mini player, Jam strip, tab bar and docked search fields have a stable dark tint (Navbar/TabBarColor.m) on iOS 26
+                  and later. Each pane keeps its material while scrolling. The tab bar can still use its own selected color.
+                  Below iOS 26, SGRDarkenGlass supplies the shade. Buttons in the cover's color (Player/PlayerCoverAccent.x)
+                  paints a lit Like button too.
                   In a wide window (an iPad on its side, where it stands beside the tab bar, and an iPhone Duo open on its side)
                   the card is up to 530 pt wide and has previous, next and the queue (SGRWideCardWidth, checked by
                   harness/tabbar/wide-card-check.c); upright it is Spotify's width with today's buttons
@@ -1325,10 +1321,12 @@ Redesigned:
                   speed is on. For a podcast episode the footer's lyrics button opens the episode's transcript:
                   Spotify's Read Along page (Transcript_ReadAlongImpl.ReadAlongViewController) at
                   spotify:readalong:<episode id>, the page the episode page's Episode Transcript row pushes
-                  (PlayerFooter.x). Hide on the player's Shuffle and Repeat (spotifyglass.redesign.player.hideShuffle,
-                  .hideRepeat, read at launch) take those buttons off the controls by alpha in their slots, as the
-                  Music app keeps them off its own (PlayerControls.x). With both off, previous and next are
-                  translated to 106 points either side of play, the Music app's spacing (issue #162). Device name
+                  (PlayerFooter.x). On compact iPhones the playback source appears above the queue. Show source
+                  (spotifyglass.redesign.player.showSource) keeps it above the cover too. The separate DJ heading stays.
+                  Shuffle and Repeat under On the player start switched off (spotifyglass.redesign.player.hideShuffle,
+                  .hideRepeat, read at launch). PlayerControls.x hides each button by alpha in its slot.
+                  With both off, previous and next are
+                  placed about 27% of a portrait phone’s width either side of play where the row allows it (issue #162). Device name
                   (PlayerDeviceName.m, off by default) writes the name of the headphones, speaker or other device under the
                   footer's device button, and under that of the Handheld and Deep water styles; the phone's own speaker has none,
                   and the landscape player always shows it. While a hidden one is on, a small disc
@@ -1395,7 +1393,7 @@ Redesigned:
                   them. The room for the ⋯ is a margin in the title row's stack. Over a song that Vitrine DJ chose, an X stands before the add button, in a
                   spacing of that stack. The styles and the landscape player
                   keep buttons of their own. Checked against harness/player/ (`header`).
-                  The title and the artist are in the Music app's type (PlayerTitle.x): SF 20 semibold over 20 regular,
+                  The title and the artist are in the Music app's type (PlayerTitle.x): SF semibold over regular at 20–22 pt before Dynamic Type,
                   the artist in a light tint of the player's color, and 17 over 15 beside the lyrics' cover. The type goes
                   onto the label inside each of Spotify's marquees right after Spotify writes it and before it measures it,
                   so its height follows. Spotify's label then stays at alpha 0, its fade mask off, and an SGMarqueeLabel draws the line
@@ -2816,8 +2814,9 @@ radius at 1.25 px a step on the 128 px cover), Saturation (0-250 %) and Brightne
 light that the luminance ceiling for the player's text, 0.07 or 0.04 with Increase Contrast, still caps); the
 card and the player follow each step at once through SGRFluidSettingsDidChangeNotification, the last three by
 blurring the cover again off the main thread, and Animated and Visualizer's Fluid with them,
-Lyrics line (on by default, next launch, PlayerLyricLine.x and SGRLyricLine.m: the line being sung between the artist and
-the progress bar, upright and sideways, from the lyrics page's lines and clock. A song with timed lyrics gets the room for
+Lyrics line (off by default, next launch, PlayerLyricLine.x and SGRLyricLine.m). While it is off, neither the line nor
+Spotify's own preview reserves any space. When enabled, the current line appears between the artist and the progress bar
+in both orientations, using the lyrics page's lines and clock. A song with timed lyrics gets the room for
 its whole length, so nothing moves as lines come and go, and where the rows have the Music app's places the room stays, empty, for a song without; Spotify's own preview under the cover is gone and the cover has
 its size back. The lyrics page's three dots stand there through a break of 7 s or more before a line, nothing after the
 last one. A mask over a line drawn once is moved by Core Animation on a clock laid against the song's, so nothing of
@@ -2826,7 +2825,7 @@ the next fades in. The line obeys Spotify's own switch for lyrics in the player,
 `lyricsButtonNPVEnabled` and followed there by KVO: off, a song is as one without lyrics, and the lyrics button still opens the page.
 Spotify draws the switch as a chip over the title ("Hide lyrics") and as a row of the ⋯ sheet ("Lyrics • On", item 29, or 28 while off). The
 redesign forces the chip's flag off and the row's and the stored state's on, and the ⋯ menu has the row as Lyrics Line, over Lyrics Source, a
-pick passed on to Spotify's row; with the Lyrics line setting off the row stays under More; harness/player's `switch`, harness/system-menu's `lyrics`),
+pick passed on to Spotify's row; with the Lyrics line setting off the row stays under More; harness/player's `switch`, harness/system-menu's `lyrics`.
 Streaming quality (off by default, PlayerQuality.x: Low, Normal, High, Very High or Lossless between the two times, from `-[SPTPlaybackQuality bitrateLevelToString:]` of the player state; nothing for other values, on the AI DJ's player, or while Lossless files is on. A tap opens a menu, PlayerQualityMenu.x: Spotify's levels for the connection in use, Wi-Fi or cellular, the stored one
 ticked, and Quality Settings, which opens Spotify's page (`spotify:settings:quality`). A pick is stored as that page stores it, through SGSpotifyPreferences on its queue
 (`audioPlayBitrateNonMetered` on Wi-Fi, `audioPlayBitrate` on cellular: 0 automatic, 1 low, 2 normal, 3 high, 4 very high; 5 is taken for lossless), and counts for each song loaded from then on. From the pick until one is, the chip
@@ -2842,9 +2841,8 @@ Very High is there when the account's `audio-quality` is 1 or more, which is wha
 left to the page, which asks about it first. With Data Saver on, Spotify lowers the cellular level itself and the page greys it out, so the menu has only the page then, and also
 while Spotify plays on another device. The chip is touched 44 points high, but the bar above keeps its own touches, and the play button below all but the 10 points under the chip; the log says who got each touch on the chip or within 16 points of it, and when the menu opens; harness/player-quality/),
 Show choruses (on by default, PlayerChorus.h lists its files: each chorus still ahead as a soft lighter stretch in the progress bar, and "Chorus" with two chevrons between the times, which goes to the next one and is gone once the last has begun; portrait, landscape, the AI DJ's player and the player styles; only for a song whose loaded lyrics name their parts, as Apple Music's TTML does (SGLyricsChoruses in Shared/Lyrics/LyricsChorus.m, kept with the lines as `c`), so nothing is asked for or guessed, and lyrics saved before this have none until they are fetched again; a light tap as the scrubber passes a chorus's start; the native look has none of it),
-and Mini player: Minimize on scroll (the tab bar's), Device button when minimized (the now playing bar keeps
-Spotify's device button in that minimized row, off by default), Compact mini player, Next button and Artwork shape, and
-Device button and Like button for the full bar (the Like button is hidden by BarConnect.x; Spotify's own flag
+and the Mini player section with Minimize on scroll, Compact mini player, Next button, Artwork shape and
+Like button for the full bar (the Like button is hidden by BarConnect.x; Spotify's own flag
 ios-feature-nowplayingbar.add_button, which the native look's row forces off, takes it away in both looks until the redesign's own row turns the button on),
 checked in the simulator against harness/player/ (`settings`). Vibrations, a page of its own under either
 look opened from the main page (the row reads out which of the two are on), leads with a preview (Shared/Haptics/SGVibrationsPreview.m): rings of dots that a tap sends a crest across, out

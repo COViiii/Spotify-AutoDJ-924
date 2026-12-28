@@ -1,5 +1,8 @@
 #import "SGAutoDJGaplessPolicy.h"
 #import "Shared/Sing/SGSingVocalActivity.h"
+#import "Shared/Sing/Sing.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
+#import "Shared/Player/PlayerState.h"
 // The AutoMix page (App/ModSettings.x links it from the root, under either look): the switch, then the style and
 // the blend length, which is only relevant to the ordinary Crossfade style.
 // Smart AutoDJ selects a launch-bound playback backend; its remote-config setting changes on a fresh response.
@@ -155,6 +158,18 @@ UIViewController *SGAutoMixSettingsPage(void) {
                                 ^(NSInteger index) { SGAutoMixSetStyle(index); SGAutoDJStreamingStyleChanged(); [weakPage refreshVisibility]; });
     style.waitsOn = SGKeyAutoMix;
 
+    SGModRow *sound = SGStatRow(@"Smart AutoDJ", ^{ return @"Waiting"; });
+    sound.subtitle = @"Mixing resumes when Karaoke or Stage finishes processing the audio.";
+    sound.visible = ^BOOL {
+        return SGFlag(SGKeyAutoMix, NO) && SGAutoMixCurrentStyle() == SGAutoMixBeatMatched && SGSingBlocksAutoDJ();
+    };
+    SGModRow *dj = SGStatRow(@"Vitrine DJ", ^{ return @"Waiting"; });
+    dj.subtitle = @"Smart AutoDJ mixes adjacent songs in the same set and waits during announcements or skipped intros.";
+    dj.visible = ^BOOL {
+        return SGFlag(SGKeyAutoMix, NO) && SGAutoMixCurrentStyle() == SGAutoMixBeatMatched &&
+            SGVitrineDJPlays() && !SGVitrineDJCanMix(SGPlayerState());
+    };
+
     NSArray<NSString *> *styleNames = @[@"Automatic", @"Beat-matched dance", @"Hip-hop", @"Pop", @"Filtered crossfade", @"Smart crossfade"];
     NSArray<NSString *> *styleKeys = @[@"automatic", @"dance", @"hip-hop", @"pop", @"filter", @"crossfade"];
     SGModRow *character = SGMenuRow(@"Transition style", styleNames, ^NSString *{
@@ -227,7 +242,7 @@ UIViewController *SGAutoMixSettingsPage(void) {
     NSString *note = @"AutoDJ is available on Free and Premium. Some tracks may play without a mix.";
     NSString *feedback = [SGRepoURL stringByAppendingString:@"/issues/new/choose"];
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"AutoDJ" intro:nil sections:@[
-        SGNotedSection(nil, @[toggle, style], note),
+        SGNotedSection(nil, @[toggle, style, sound, dj], note),
         SGNotedSection(@"Transitions", @[character, overlap, blend, order],
             @"Smart AutoDJ adapts to each pair. Club can reorder upcoming autoplay recommendations. Choose Spotify to keep their order."),
         SGSection(nil, @[SGWithSymbol(SGPageRow(@"Recent transitions", ^{ return recentTransitions(); }), @"clock.arrow.circlepath")]),

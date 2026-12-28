@@ -392,6 +392,21 @@ static NSDictionary *OQCurrentPairAdmission(NSDictionary *queue,NSDictionary *s,
      OQExplicitlyQueued(firstMetadata)&&
      [first[@"structurallyComplete"]isEqual:@YES]&&[first[@"kind"]isEqual:@"track"];
  SGAutoDJContextKind kind=SGAutoDJContextKindForURI(s[@"contextURI"]);
+ if(kind==SGAutoDJContextVitrineDJ){
+  NSDictionary *currentMap=queue[@"currentMetadata"];
+  if(![s[@"vitrineDJPair"]isEqual:@YES]||![s[@"currentPairOnly"]isEqual:@YES]||
+     !SGAutoDJVitrineOccurrence(s[@"contextURI"],s[@"uid"])||
+     !SGAutoDJVitrineOccurrence(s[@"contextURI"],s[@"nextUID"])||
+     ![queue[@"currentProvider"]isEqual:@"context"]||![first[@"provider"]isEqual:@"context"]||
+     ![currentMap isKindOfClass:NSDictionary.class]||
+     (currentMap[@"context_uri"]&&![currentMap[@"context_uri"]isEqual:s[@"contextURI"]])||
+     (firstMetadata[@"context_uri"]&&![firstMetadata[@"context_uri"]isEqual:s[@"contextURI"]])||
+     OQExplicitlyQueued(currentMap)||OQExplicitlyQueued(firstMetadata)||
+     !OQQueueHasUniqueOccurrence(queue,s[@"uri"],s[@"uid"])||
+     !OQQueueHasUniqueOccurrence(queue,s[@"nextURI"],s[@"nextUID"])){
+   answer[@"reason"]=@"vitrine-dj-set-or-occurrence-unverified";return answer;
+  }
+ }
  BOOL catalogueSource=[queue[@"currentProvider"]isEqual:@"context"]&&
      SGAutoDJContextIsCatalogue(kind)&&
      [queue[@"currentStructurallyComplete"]isEqual:@YES]&&

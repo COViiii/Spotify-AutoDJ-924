@@ -171,6 +171,22 @@ int main(void) {
         OpenStage *page = [[OpenStage alloc] initWithFrame:CGRectMake(0, 0, 393, 400)];
         pass(0.2);
 
+        puts("AutoDJ and a resting mic");
+        SAY(!SGSingBlocksAutoDJ(), @"no engine, no Karaoke processing");
+        SGSetSingLevel(1);
+        SGSetSingOn(YES);
+        pass(0.25);
+        SAY(SGSingOn() && !separates() && !SGSingBlocksAutoDJ(), @"an idle mic at original levels leaves AutoDJ available");
+        SGSetSingLevel(0.25);
+        SAY(SGSingBlocksAutoDJ(), @"a changed vocal level reserves the engine before the first processed buffer");
+        pass(0.5);
+        SGSetSingLevel(1);
+        SAY(SGSingHeldLead() > 0 && SGSingBlocksAutoDJ(), @"an old lead still owns the playback clock");
+        SGSingEngineFlush(atomic_load(&sg_engine));
+        pass(0.1);
+        SAY(SGSingOn() && !SGSingBlocksAutoDJ(), @"after the flush the mic stays on without blocking AutoDJ");
+        SGSetSingOn(NO);
+
         puts("The page");
         SGSetStageOn(YES);
         pass(1.2);
@@ -189,6 +205,7 @@ int main(void) {
         show(page, YES);
         pass(3);
         SAY(separates() && SGStageCurrentState() == SGSingStateSinging, @"the page opened: the parts are told apart before one is dragged (%@)", SGStageStatusText());
+        SAY(SGSingBlocksAutoDJ(), @"Stage is actively separating the song for its display");
         SAY([page valueForKey:@"readings"] != nil, @"the lights are read");
         play(NO);
         pass(1.2);

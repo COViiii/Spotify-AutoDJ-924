@@ -82,6 +82,7 @@ Class SGRSwiftClass(NSString *module, NSString *name) {
 @property (nonatomic) BOOL isPaused;
 @property (nonatomic, strong) SGHarnessState *track;
 @property (nonatomic, copy) NSString *URI;
+@property (nonatomic, copy) NSString *trackTitle;
 @end
 @implementation SGHarnessState
 @end
@@ -93,6 +94,7 @@ void SGHarnessSetPaused(BOOL paused) {
     sgHarnessState.isPaused = paused;
     sgHarnessState.track = [SGHarnessState new];
     sgHarnessState.track.URI = sgHarnessSong;
+    sgHarnessState.track.trackTitle = @"A made up title that is too long";   // main.m's longPage
     for (id<SGPlayerStateObserver> observer in sgHarnessObservers.allObjects) [observer playerStateDidChange:(id)sgHarnessState];
 }
 void SGHarnessSetSong(NSString *uri) {
@@ -183,3 +185,7 @@ void SGPlayFeedback(SGFeedback feedback) { if (feedback == SGFeedbackTab) sgHarn
 // NowPlayingBar/BarConnect.x: the mock card has no device or Like button to hide.
 void SGRBarHideButtons(UIView *bar) {}
 BOOL SGRBarHidesButton(UIView *item) { return NO; }
+
+// This fixture has no file playback or live Spotify quality subscription.
+BOOL SGLosslessPlaying(void) { return NO; }
+NSString *SGRPlayerQualityNow(void) { return nil; }

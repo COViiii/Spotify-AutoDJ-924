@@ -506,8 +506,7 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 }
 
 - (NSURL *)modelFolder:(const SGModelFiles *)model {
-    NSURL *base = model->bundled ? NSBundle.mainBundle.resourceURL : _folder;
-    return [base URLByAppendingPathComponent:model->folder isDirectory:YES];
+    return [_folder URLByAppendingPathComponent:model->folder isDirectory:YES];
 }
 
 - (NSURL *)devFolder:(const SGModelFiles *)model {
@@ -561,8 +560,6 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
     [self announce];
 }
 
-- (BOOL)bundled { return _models[self.chosen].bundled; }
-
 - (NSInteger)chosen {
     NSInteger model = [NSUserDefaults.standardUserDefaults integerForKey:_key];
     return model > 0 && model < _count ? model : 0;
@@ -591,7 +588,6 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 // A model's folder, nil until it is downloaded; reads the disk.
 - (NSURL *)folderOf:(NSInteger)index {
     const SGModelFiles *model = &_models[index];
-    if (model->bundled) return [self isComplete:index] ? [self modelFolder:model] : nil;
     // FLEX builds only (Diagnostics' SGIsDebugBuild, which the harnesses do not link): a copy of the chosen model
     // put in dev/ by hand, for a model not on Hugging Face yet, neither downloaded nor checked. Core ML crashes
     // the process on a compiled model with a file missing (model.mil, weights/weight.bin; a short file fails
@@ -652,7 +648,7 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 - (NSString *)downloadText { return _running ? SGModelBytes(_runBytes) : self.url ? self.sizeText : SGModelBytes([self bytesOf:self.missing]); }
 
 - (long long)pausedBytes {
-    if (_running || self.bundled) return 0;
+    if (_running) return 0;
     long long bytes = 0;
     for (NSNumber *part in self.missing) bytes += [NSUserDefaults.standardUserDefaults integerForKey:_models[part.integerValue].pausedKey];
     return bytes;
@@ -670,7 +666,7 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 }
 
 - (void)download {
-    if (_running || self.url || self.bundled) return;
+    if (_running || self.url) return;
     // The volume Application Support is on, which the staging folder's parent may not exist on yet.
     NSURL *support = _folder.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
     NSNumber *free = [support resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey] error:nil][NSURLVolumeAvailableCapacityForImportantUsageKey];
@@ -736,7 +732,7 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 }
 
 - (void)carryOn {
-    if (_running || self.bundled) return;
+    if (_running) return;
     NSDictionary *note = [NSDictionary dictionaryWithContentsOfURL:noteIn(_folder) error:nil];
     if (!note) return;
     BOOL cellular = [note[@"cellular"] isEqual:@YES];
@@ -795,7 +791,6 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 }
 
 - (void)removeModel:(NSInteger)index {
-    if (_models[index].bundled) return;
     _removals[(NSUInteger)index] = @([self removalsOf:index] + 1);
     long long freed = 0;
     SGModelRemoveFiles([self filesOf:index], &freed);
@@ -815,7 +810,7 @@ static NSURL *noteIn(NSURL *folder) { return [folder URLByAppendingPathComponent
 - (NSArray<NSNumber *> *)others {
     NSArray<NSNumber *> *used = [self partsOf:self.chosen];
     NSMutableArray<NSNumber *> *others = [NSMutableArray array];
-    for (NSInteger i = 0; i < _count; i++) if (!_models[i].bundled && !_models[i].partCount && ![used containsObject:@(i)]) [others addObject:@(i)];
+    for (NSInteger i = 0; i < _count; i++) if (!_models[i].partCount && ![used containsObject:@(i)]) [others addObject:@(i)];
     return others;
 }
 

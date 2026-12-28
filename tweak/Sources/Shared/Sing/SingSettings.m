@@ -88,7 +88,6 @@ UIViewController *SGSingSettingsPage(void) {
         return picker;
     };
     model.searchAliases = @[@"Best quality", @"Light", @"Instruments", @"Combined", @"Remove voice model", @"Remove the other models"];
-    if (SGSingUltraAvailable()) model.searchAliases = [model.searchAliases arrayByAddingObject:@"Ultra"];
     SGModRow *(^instrument)(NSString *, NSString *) = ^SGModRow *(NSString *title, NSString *key) {
         SGModRow *row = SGSliderRow(title, nil, 0, 100, 5, ^double { return SGSingInstrument(key) * 100; },
                                     ^(double value) { SGSetSingInstrument(key, value / 100); },

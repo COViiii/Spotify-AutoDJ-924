@@ -659,7 +659,7 @@ static BOOL modesFit(SPTPlayerState *state) {
 
 static UIAction *shuffleItem(void) {
     SPTPlayerState *state = activePlayerState();
-    if (!SGHidden(SGRKeyPlayerHideShuffle) || !modesFit(state) || state.restrictions.disallowTogglingShuffleReasons.count) return nil;
+    if (!SGEnabled(SGRKeyPlayerHideShuffle) || !modesFit(state) || state.restrictions.disallowTogglingShuffleReasons.count) return nil;
     BOOL on = state.options.shufflingContext;
     UIAction *item = [UIAction actionWithTitle:SGL(@"Shuffle") image:symbol(@"shuffle") identifier:nil handler:^(__unused UIAction *action) {
         [(id<SPTPlayer>)SGPlayer() setShufflingContext:!on];
@@ -690,7 +690,7 @@ static UIMenuIdentifier const kRepeatMenu = @"spotifyglass.repeat";
 
 static UIMenu *repeatMenu(void) {
     SPTPlayerState *state = activePlayerState();
-    if (!SGHidden(SGRKeyPlayerHideRepeat) || !modesFit(state)) return nil;
+    if (!SGEnabled(SGRKeyPlayerHideRepeat) || !modesFit(state)) return nil;
     NSMutableArray<UIAction *> *rows = [NSMutableArray array];
     UIAction *off = repeatRow(SGL(@"Off"), @"xmark", state, NO, NO);
     UIAction *all = repeatRow(SGL(@"Playlist or Album"), @"repeat", state, YES, NO);
