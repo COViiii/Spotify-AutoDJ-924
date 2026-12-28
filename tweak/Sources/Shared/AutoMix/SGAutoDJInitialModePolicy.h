@@ -66,7 +66,7 @@ BOOL SGAutoDJInitialModeTrackContextNeedsFreshCopy(NSString *contextURI,
 // Admission decision only. A YES does not publish metadata or prove that a
 // prior context cleanup has completed.
 BOOL SGAutoDJInitialModePolicyAdmits(BOOL smartAutoDJEnabled,
-                                    BOOL supportedAndAccountPermits,
+                                    BOOL supportedSignedInSession,
                                     NSString *contextURI,
                                     NSString *trackURI,
                                     NSDictionary *contextMetadata,

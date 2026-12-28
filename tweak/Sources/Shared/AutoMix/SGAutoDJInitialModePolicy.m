@@ -218,13 +218,13 @@ SGAutoDJInitialPlaySelection SGAutoDJInitialModeRowSelection(NSString *contextUR
 }
 
 BOOL SGAutoDJInitialModePolicyAdmits(BOOL enabled,
-                                    BOOL supportedAndAccountPermits,
+                                    BOOL supportedSignedInSession,
                                     NSString *contextURI,
                                     NSString *trackURI,
                                     NSDictionary *contextMetadata,
                                     SGAutoDJInitialPlaySelection selection) {
     contextMetadata = SGAutoDJInitialModeNormalizedMetadata(contextMetadata);
-    if (!enabled || !supportedAndAccountPermits || !contextMetadata ||
+    if (!enabled || !supportedSignedInSession || !contextMetadata ||
         !SGAutoDJInitialModeMetadataAllowsPreparation(contextMetadata)) return NO;
     SGAutoDJContextKind kind = SGAutoDJContextKindForURI(contextURI);
     if (SGAutoDJContextIsCatalogue(kind)) {

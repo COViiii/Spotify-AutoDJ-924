@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.0-beta.30.1](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1)
+
+### Features
+
+* **AutoDJ for Free and Premium:** I removed Covi’s subscription check. Sign in, open Covi Spotify → AutoDJ and turn on Enable mixing. Playback still depends on the tracks available to your account.
+* **My favorite setup:** Try Smart AutoDJ, Automatic and Long overlap. Listen for Bass Swap, Beat Roll or Echo Out.
+* **Make a pair your own:** Open Recent transitions to review the cues, pick a different style for next time or skip a mix for that pair.
+* **Feedback:** Send me the two tracks in order and tell me which part of the transition you would change. I would love to work on it together.
+
 ## [1.0.0-beta.30](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30)
 
 ### Features

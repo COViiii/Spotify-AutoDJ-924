@@ -41,8 +41,6 @@ void SGAutoMixReconcile(void);
 SGAutoMixStyle SGAutoMixCurrentStyle(void);
 void SGAutoMixSetStyle(SGAutoMixStyle style);
 void SGAutoMixSetSeconds(NSInteger seconds);
-// YES on a Premium account, or a Free one under Spoof Premium; YES too before the product state is known.
-BOOL SGAutoMixAccountAllows(void);
 
 // What Spotify's product state says of the account under a key, as its own pages read it; nil before it is known.
 NSString *SGAccountAttribute(NSString *key);

@@ -94,7 +94,7 @@ rm -f "$ROOT/out/.info.plist"
 # The name carries the mod's version, not Spotify's: it is the one the About page shows and the one
 # worth telling builds apart by. version.txt is read the way tweak/Makefile reads it, so a build from
 # a fork left behind by a release is named for the version it really is.
-MOD_VERSION="$(cat "$ROOT/version.txt" 2>/dev/null || true)"
+MOD_VERSION="$("$ROOT/scripts/covi-version.sh")"
 : "${MOD_VERSION:=0.0.0}"
 OUT="${OUT:-$ROOT/out/vitrine-$MOD_VERSION.ipa}"
 echo "==> Vitrine $MOD_VERSION on Spotify $SPOTIFY_VERSION -> $OUT"

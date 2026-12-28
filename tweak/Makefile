@@ -5,10 +5,10 @@ FINALPACKAGE := 1
 # so every .x file would compile again on every build.
 KEEP_LOGOS_INTERMEDIATES := 1
 
-# version.txt at the repo root is the one version, bumped by Release Please's release PR. Theos
+# The version helper appends the Covi revision to the upstream version. Theos
 # stamps PACKAGE_VERSION into the .deb (control has no Version line) and reads it while common.mk
 # loads, so it is set above the include.
-SG_VERSION := $(or $(shell cat ../version.txt 2>/dev/null),0.0.0)
+SG_VERSION := $(or $(shell ../scripts/covi-version.sh 2>/dev/null),0.0.0)
 # A pre-release's hyphen becomes a tilde in the .deb, so dpkg sorts 1.0.0~beta.1 before 1.0.0.
 PACKAGE_VERSION := $(subst -,~,$(SG_VERSION))
 

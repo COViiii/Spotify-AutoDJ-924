@@ -224,7 +224,7 @@ UIViewController *SGAutoMixSettingsPage(void) {
     });
     order.waitsOn = SGKeyAutoMix;
     order.visible = character.visible;
-    NSString *note = SGAutoMixAccountAllows() ? nil : @"AutoDJ requires Spotify Premium.";
+    NSString *note = @"AutoDJ is available on Free and Premium. Some tracks may play without a mix.";
     NSString *feedback = [SGRepoURL stringByAppendingString:@"/issues/new/choose"];
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"AutoDJ" intro:nil sections:@[
         SGNotedSection(nil, @[toggle, style], note),

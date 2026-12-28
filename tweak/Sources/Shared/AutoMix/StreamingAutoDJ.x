@@ -1,3 +1,4 @@
+#import "Shared/Player/SGAccount.h"
 #import "SGAutoDJTaste.h"
 #import "SGAutoDJClubOrder.h"
 #import <objc/message.h>
@@ -618,7 +619,7 @@ static NSDictionary *rawSnapshot(void) {
         !SGFlag(SGKeyAutoMix, NO) ? @"AutoDJ is off" :
         SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched ? @"Crossfade selected" :
         !controlRevision ? @"Waiting for playback controls" :
-        !SGAutoMixAccountAllows() ? @"Account does not report Premium access" :
+        !SGAccountSignedIn() ? @"Waiting for a signed-in Spotify account" :
         !SGTransitionSettingsRead(&preferences) ? @"Waiting for Spotify playback settings" :
         !preferences.automix ? @"Spotify AutoMix is disabled" : nil;
     BOOL enabled = disabledReason == nil;
@@ -5031,10 +5032,10 @@ static id preparedPlayContext(id context, id options) {
         BOOL enabled=SGFlag(SGKeyAutoMix,NO)&&SGAutoMixCurrentStyle()==SGAutoMixBeatMatched;
         NSDictionary *original=SGAutoDJInitialModeNormalizedMetadata(((SPTPlayerContext *)context).metadata);
         if(!original){reason=@"invalid-context-metadata-map";break;}
-        if(!SGAutoDJInitialModePolicyAdmits(enabled,sg_supported && SGAutoMixAccountAllows(),
+        if(!SGAutoDJInitialModePolicyAdmits(enabled,sg_supported && SGAccountSignedIn(),
             contextURI,trackURI,original,selection)){
             if (!enabled) reason = @"smart-settings-unavailable-or-disabled";
-            else if (!sg_supported || !SGAutoMixAccountAllows()) reason = @"account-or-build-ineligible";
+            else if (!sg_supported || !SGAccountSignedIn()) reason = @"account-or-build-ineligible";
             else if (selection == SGAutoDJInitialPlayUnresolved) reason = @"unresolved-track-selection";
             else if (!SGAutoDJInitialModeMetadataAllowsPreparation(original) || original[@"automix.mode"])
                 reason = @"initial-mode-metadata-preserved";
@@ -5240,7 +5241,7 @@ static NSData *preparedSearchPlayPayload(NSString *service, NSString *method, NS
         // PlaylistPlayService carries album and playlist row selection outside
         // Context. Leave that selection with Spotify and prepare only metadata.
         BOOL trackContext=kind==SGAutoDJContextTrack;
-        if(!SGAutoDJInitialModePolicyAdmits(enabled,SGAutoMixAccountAllows(),uri,trackContext?uri:nil,
+        if(!SGAutoDJInitialModePolicyAdmits(enabled,SGAccountSignedIn(),uri,trackContext?uri:nil,
                metadata,trackContext?SGAutoDJInitialPlayDefaultTrack:SGAutoDJInitialPlayDefaultContext))return payload;
         // Only the original command knows its materialized queue. OFF must use
         // the fresh-command restoration, never replay this ownership holder.
@@ -5549,7 +5550,7 @@ static NSData *searchContextRefresh(NSString *service, NSString *method, NSData 
     SGAutoDJReportStage(@"refreshInput",@"received");
     if (!sg_supported || !sg_initialModeOwner.length || sg_initialModeCleanupSubmitted)
         return rejectedSearchRefresh(payload,@"inactive-owner");
-    if (!SGFlag(SGKeyAutoMix,NO) || !SGAutoMixAccountAllows() || !atomic_load(&sg_wanted))
+    if (!SGFlag(SGKeyAutoMix,NO) || !SGAccountSignedIn() || !atomic_load(&sg_wanted))
         return rejectedSearchRefresh(payload,@"settings-or-account");
     if (sg_queueEditPending) return rejectedSearchRefresh(payload,@"queue-edit");
     if (![payload isKindOfClass:NSData.class] || payload.length>1024*1024)
@@ -6115,7 +6116,7 @@ static BOOL methodMatches(Class cls, NSString *selector, const char *result, NSA
             if (!sid.length || !uri.length || !uid.length || !recipe.length ||
                 ![sid isEqual:now.sessionID] || ![uid isEqual:now.track.UID] ||
                 ![uri isEqual:SGURIString(now.track.URI)] || sg_queueEditPending ||
-                ![now.track.provider isEqual:@"context"] || !SGAutoMixAccountAllows()) {
+                ![now.track.provider isEqual:@"context"] || !SGAccountSignedIn()) {
                 SGAutoDJReportStage(@"liveRebind",@"not-eligible");
                 return NO;
             }

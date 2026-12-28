@@ -1,3 +1,4 @@
+#import "Shared/Player/SGAccount.h"
 #import "SGAutoDJTaste.h"
 #import "StreamingAutoDJ.h"
 // Spotify owns the queue and asks Automix for its native candidate menu.
@@ -85,11 +86,11 @@ static SGMenuObserver *observer;
     }
     SGTransitionSettings settings={0};
     BOOL readable=SGTransitionSettingsRead(&settings);
-    SGAutoDJReportStage(@"player",[NSString stringWithFormat:@"on=%d playing=%d paused=%d loading=%d queue=%lu settings=%d automix=%d allowed=%d",
-        SGFlag(SGKeyAutoMix,NO),state.isPlaying,state.isPaused,state.isLoading,(unsigned long)state.future.count,readable,settings.automix,SGAutoMixAccountAllows()]);
+    SGAutoDJReportStage(@"player",[NSString stringWithFormat:@"on=%d playing=%d paused=%d loading=%d queue=%lu settings=%d automix=%d signedIn=%d",
+        SGFlag(SGKeyAutoMix,NO),state.isPlaying,state.isPaused,state.isLoading,(unsigned long)state.future.count,readable,settings.automix,SGAccountSignedIn()]);
     if (!SGFlag(SGKeyAutoMix,NO) || !state.isPlaying || !state.track ||
         SGAutoMixCurrentStyle()!=SGAutoMixBeatMatched || !SGTransitionSettingsRead(&settings) ||
-        !settings.automix || !SGAutoMixAccountAllows()) {
+        !settings.automix || !SGAccountSignedIn()) {
         self.pairs=nil;
         if (!nativeFallbackOnly) SGAutoDJMenuReady(NO);
         @synchronized(self){ [ahead removeAllObjects]; [menuLeases removeAllObjects]; armedEcho=nil; armedTempo=nil; }

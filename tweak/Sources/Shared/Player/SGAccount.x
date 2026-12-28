@@ -3,6 +3,9 @@
 #import "SGAccount.h"
 
 static NSString *sAccount;
+static _Atomic BOOL sSignedIn;
+
+BOOL SGAccountSignedIn(void) { return sSignedIn; }
 
 NSNotificationName const SGAccountChanged = @"SGAccountChanged";
 
@@ -13,6 +16,7 @@ static void take(NSString *account) {
         // The same account keeps its string: AutoMix reads it on another queue.
         if (sAccount == account || [sAccount isEqualToString:account]) return;
         sAccount = account;
+        sSignedIn = account.length > 0;
         SGLog(account ? @"account: Spotify said which one is signed in" : @"account: signed out");
         [NSNotificationCenter.defaultCenter postNotificationName:SGAccountChanged object:nil];
     });

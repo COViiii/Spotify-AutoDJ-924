@@ -3,5 +3,7 @@
 
 // A part of the account name's hash, never the name; nil until Spotify has said it, and after a logout.
 NSString *SGAccount(void);
+// Thread-safe session readiness for player callbacks. No subscription data is read.
+BOOL SGAccountSignedIn(void);
 // Posted on the main thread when SGAccount() has changed: for the first account of a launch too, and for none after a logout.
 extern NSNotificationName const SGAccountChanged;

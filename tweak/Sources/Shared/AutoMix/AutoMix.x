@@ -1,7 +1,6 @@
 // AutoMix's side of Spotify: its settings, through the preferences object Shared/SpotifyPrefs captures, its product
 // state, captured as Spotify makes it, and the probe.
 #import "Core/SGCore.h"
-#import "Shared/AdBlock/AdBlock.h"
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SGAccount.h"
 #import "Shared/SpotifyPrefs/SpotifyPrefs.h"
@@ -40,7 +39,7 @@ BOOL SGTransitionSettingsKept(SGTransitionSettings *settings) {
 BOOL SGTransitionSettingsWrite(SGTransitionSettings settings) {
     SPTPreferences *preferences = SGSpotifyPreferences();
     if (!preferences) return NO;
-    // The time first: under Spoof Premium Crossfade.x turns crossfade on or off with it.
+    // Write the duration before the switches.
     preferences.audioCrossfadeTime = settings.milliseconds;
     preferences.audioCrossfade = settings.crossfade;
     preferences.audioAutomix = settings.automix;
@@ -167,12 +166,6 @@ void SGAutoMixSetSeconds(NSInteger seconds) {
     SGAutoDJStreamingRefresh();
 }
 
-BOOL SGAutoMixAccountAllows(void) {
-    return [[sg_productState stringForKey:@"type"] isEqualToString:@"premium"];
-}
-
-
-
 NSString *SGAutoMixSummary(void) {
     return SGFlag(SGKeyAutoMix, NO) ? @"On" : @"Off";
 }
@@ -279,7 +272,7 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
             @"catalogue" : [sg_productState stringForKey:@"catalogue"] ?: @"unknown",
             @"switch" : @(SGFlag(SGKeyAutoMix, NO)), @"style" : @(SGAutoMixCurrentStyle()),
             @"saved" : (savedKey() ? [NSUserDefaults.standardUserDefaults arrayForKey:savedKey()] : nil) ?: @[],
-            @"allows" : @(SGAutoMixAccountAllows()),
+            @"signedIn" : @(SGAccountSignedIn()),
             // Every metadata key of the playing track and the next, to look for what a transition carries.
             @"now" : SGPlayerState().track.metadata ?: @{},
             @"next" : ([next isKindOfClass:NSClassFromString(@"SPTPlayerTrack")] ? ((SPTPlayerTrack *)next).metadata : nil) ?: @{},
@@ -296,7 +289,10 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
     if (SGFlag(SGKeyAutoMix, NO)) startProbe();
     [NSNotificationCenter.defaultCenter addObserverForName:SGAccountChanged object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
         // Signed out, the settings read are the last account's; the next one's are read when it signs in (SpotifyPrefs.x).
-        if (!SGAccount()) sg_waitsForAccount = NO;
+        if (!SGAccountSignedIn()) {
+            sg_waitsForAccount = NO;
+            if (SGFlag(SGKeyAutoMix, NO)) SGAutoDJStreamingCancel();
+        }
         else if (sg_waitsForAccount) dispatch_async(SGSpotifyPreferencesQueue(), ^{ SGAutoMixReconcile(); });
     }];
 }
