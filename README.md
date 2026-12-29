@@ -5,10 +5,10 @@
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.9 preview &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.9 beta &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1"><strong>Download the released 30.1 IPA</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9"><strong>Download the unsigned 30.9 IPA</strong></a> &nbsp; · &nbsp;
   <a href="#inside-the-app">Screenshots</a> &nbsp; · &nbsp;
   <a href="#all-22-autodj-transitions">22 transitions</a> &nbsp; · &nbsp;
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/issues/new/choose">Feedback &amp; collaboration</a>
@@ -20,7 +20,7 @@ I wanted **Spotify with an Apple Music–style player**. I love opening the lyri
 
 Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
 
-**30.9 preview** · [Watch the tab bar open mid-scroll](docs/covi/Covi-30.9-scroll.mp4). Drag down slightly to bring the tabs back, even if the list is still moving or you’ve just reached the bottom. You can change direction without lifting your finger. Swiping sideways through albums leaves the tabs alone.
+**30.9 beta** · [Watch the tab bar open mid-scroll](docs/covi/Covi-30.9-scroll.mp4). Drag down slightly to bring the tabs back, even if the list is still moving or you’ve just reached the bottom. You can change direction without lifting your finger. Swiping sideways through albums leaves the tabs alone.
 
 **30.8** · The [mini player and tabs](docs/covi/search-308.png) use lighter glass and larger controls. Scroll down to [collapse the bar](docs/covi/collapsed-308.png), then drag back a little to [reopen it mid-list](docs/covi/expanded-308.png). You can still turn on Compact mini player. The top search result now separates the song title and artist from the duration.
 
@@ -158,15 +158,15 @@ I built this for the moment when the next bassline comes in and you realize the 
 
 ## Install the beta
 
-Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.1), [verify the checksum](docs/covi/BUILD.md#check-the-download), then sign with your own profile. Keep the nested apps and extensions for Watch support. Open the profile drawer and choose **Covi Spotify**. For the Apple Music–style layout, turn on **Redesigned UI** and reopen the app.
+Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9), [verify the checksum](docs/covi/BUILD.md#check-the-download), then sign with your own profile. Keep the nested apps and extensions for Watch support. Open the profile drawer and choose **Covi Spotify**. For the Apple Music–style layout, turn on **Redesigned UI** and reopen the app.
 
 The package targets iOS 16.1 or later. Live Activities need iOS 17. The glass redesign is built for iOS 26 and later. Some new controls use English in other languages.
 
-**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.7. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
+**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.9. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
 
-## What would you change?
+## Should I keep developing Covi?
 
-I’d love feedback on the player, lyrics, ad blocking, karaoke, Watch and everything in between. [Tell me what you tried](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=app.yml). For AutoDJ, [send two tracks in order](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=transition.yml) and the moment you noticed the switch. A great mix helps as much as an awkward one.
+What would make you keep using Covi? If you went back to another player, what made you switch? I’m especially interested in battery use during playback and how transitions sound on your usual playlists. [Tell me what you tried](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=app.yml). For AutoDJ, [send two tracks in order](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=transition.yml) and the moment you noticed the switch. A great mix helps as much as an awkward one.
 
 Want to build something together? [Get in touch](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=collaboration.yml). I’d love to work with listeners, DJs, designers and iOS developers.
 

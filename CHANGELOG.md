@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.0-beta.30.9](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9)
+
+Changes since the previous public beta, 30.1, include the player updates below and these fixes.
+
+* **Navigation** — The tabs reopen on a short return drag, even mid-scroll. The mini player is larger by default and the glass is lighter. Search keeps the song title separate from its duration.
+* **AutoDJ** — Hold Auto mix to inspect the transition style and both song clocks. The cover, moving artwork and progress bar follow the track change. The mix glow is white.
+* **Queue** — Upcoming tracks reconnect after sign-in. If Autoplay is on and the queue is still empty, Covi can request one recommendation from Spotify.
+* **Player** — Look for the circled × in More when feedback is available. Taking a screenshot leaves the player open. Tapping artwork no longer opens a full-screen viewer.
+
 ## 1.0.0-beta.30.2
 
 ### Player and navigation
