@@ -1,7 +1,7 @@
 <p align="center">
   <a href="docs/covi/player-3010.png"><img src="docs/covi/player-3010.png" width="31%" alt="Billie Eilish playing CHIHIRO with the star, Auto mix badge and queue button"></a>
   &nbsp; <a href="docs/covi/queue-3010.png"><img src="docs/covi/queue-3010.png" width="31%" alt="The open queue showing i love you, watch, Male Fantasy, WILDFLOWER and THE GREATEST"></a>
-  &nbsp; <a href="docs/covi/autodj-3010.png"><img src="docs/covi/autodj-3010.png" width="31%" alt="Smart AutoDJ planning a 20-second Long Blend from CHIHIRO to i love you"></a>
+  &nbsp; <a href="docs/covi/home-309.png"><img src="docs/covi/home-309.png" width="31%" alt="Home in Covi 30.9 with CHIHIRO in the mini player"></a>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@ Open [More (⋯)](docs/covi/menu-308.png) in the player and look for the circled
 
 ## Inside the app
 
-I captured these screens in **30.10** on a signed-in iPhone simulator using Spotify Free. The playlist is **This Is Billie Eilish**. The player shows **CHIHIRO**, the queue starts with **i love you**, and AutoDJ has a 20-second Long Blend planned. The [silent video](docs/covi/Covi-30.10-Player.mp4) shows the controls. The badge indicates a planned mix and does not confirm audible overlap.
+I captured the player and queue in **30.10** and Home in **30.9** on a signed-in iPhone simulator using Spotify Free. The playlist is **This Is Billie Eilish**. The player shows **CHIHIRO**, the queue starts with **i love you**, and AutoDJ has a 20-second Long Blend planned. The [silent video](docs/covi/Covi-30.10-Player.mp4) shows the controls. The badge indicates a planned mix and does not confirm audible overlap.
 
 <details>
 <summary>Earlier demos and settings</summary>
