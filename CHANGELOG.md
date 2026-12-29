@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.0-beta.30.10](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.10)
+
+* **Queue** — The redesigned player now shows a queue button even when Spotify leaves it out. Tap it to see the upcoming songs in place of the cover. Tap again to return to the artwork.
+* **Save button** — The star is now the default in the redesigned player. Your existing choice in Appearance stays in place.
+
 ## [1.0.0-beta.30.9](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9)
 
 Changes since the previous public beta, 30.1, include the player updates below and these fixes.

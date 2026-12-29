@@ -471,7 +471,30 @@ void SGRHarnessRunQueue(UIWindow *window) {
     then(0, ^{
         [SGPlayerState().track setValue:@"uid1" forKey:@"UID"];
         [SGPlayerState() setValue:@{@"context_description": @"Harbor Lights"} forKey:@"contextMetadata"];
+    });
+    if (getenv("HARNESS_NO_NATIVE_QUEUE")) {
+        UIView *(^button)(void) = ^UIView *{
+            return SGFirstView(window, ^BOOL(UIView *v) { return [v.accessibilityIdentifier isEqualToString:@"Covi.Player.Queue"]; });
+        };
+        then(0, ^{
+            check(button() && !button().hidden, @"the queue has its own control when Spotify omits it");
+            tapIdentifier(window, @"Covi.Player.Queue");
+        });
+        then(1.5, ^{
+            check(SGRPlayerQueueOpen() && rowNamed(window, @"Glass Orchard"), @"the Covi button opens the populated queue");
+            check((button().accessibilityTraits & UIAccessibilityTraitSelected) != 0, @"the queue button is selected");
+            tapIdentifier(window, @"Covi.Player.Queue");
+        });
+        then(1, ^{
+            check(!SGRPlayerQueueOpen() && !(button().accessibilityTraits & UIAccessibilityTraitSelected), @"the same button returns to the cover");
+            NSLog(@"[harness] queue checks: %lu of %lu right -- %@", (unsigned long)sg_right, (unsigned long)sg_all, sg_right == sg_all ? @"PASS" : @"FAIL");
+        });
+        return;
+    }
+    then(0, ^{
         check(!find(window, SGRQueueView.class), @"nothing of it is there before it is asked for");
+        check(!SGFirstView(window, ^BOOL(UIView *v) { return [v.accessibilityIdentifier isEqualToString:@"Covi.Player.Queue"]; }),
+              @"Spotify's own control has no duplicate");
         tapIdentifier(window, @"QueueButtonNowPlaying");
     });
     if (!next.count) return;

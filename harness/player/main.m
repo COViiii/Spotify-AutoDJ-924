@@ -954,7 +954,8 @@ static UIViewController *playerPage(void) {
     connectGlyph.tintColor = UIColor.whiteColor;
     [connectHolder addSubview:connectGlyph];
     glyphButton(footerRow, CGRectMake(279, 0, 44, 44), @"square.and.arrow.up", @"ShareButtonNowPlayingView");
-    glyphButton(footerRow, CGRectMake(323, 6, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
+    if (!getenv("HARNESS_NO_NATIVE_QUEUE"))
+        glyphButton(footerRow, CGRectMake(323, 6, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
 
     // The now playing bar, off screen: the Kit reads its 40pt cover (SPTNowPlayingBar > Encore.ImageView >
     // UIImageView, trees/clean/artist/01.txt).

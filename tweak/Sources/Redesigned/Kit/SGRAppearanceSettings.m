@@ -52,7 +52,7 @@ static SGModRow *coverRow(void) {
 
 // An imported file can hold any number.
 SGRSaveLook SGRSaveLookPicked(void) {
-    NSInteger look = SGInt(SGRKeySaveLook, SGRSaveLookCircle);
+    NSInteger look = SGInt(SGRKeySaveLook, SGRSaveLookStar);
     return look == SGRSaveLookPlain || look == SGRSaveLookStar ? look : SGRSaveLookCircle;
 }
 

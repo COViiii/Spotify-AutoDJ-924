@@ -41,6 +41,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Headers/SPTEncoreIconView.h"
 #import "Player.h"
+#import "PlayerQueue.h"
 #import "CoviPlayerMetrics.h"
 #import "Redesigned/Theme/PlayerSkin.h"
 #import "Shared/Navigation/TabIcons.h"
@@ -694,7 +695,41 @@ static void coverQueue(UIView *queue, UIView *glyph, UIView *arranged) {
 
 static __weak SGRQueueFront *sg_queueFront;
 
+// Some sessions omit QueueButtonNowPlaying entirely. Use the same in-player
+// list and its eligibility checks, without creating a second Spotify control.
+static __weak SGRGlyphButton *sg_localQueue;
+
+static SGRGlyphButton *localQueueButton(UIView *host, UIView *native, CGPoint center) {
+    static char key;
+    SGRGlyphButton *button = objc_getAssociatedObject(host, &key);
+    if (native || !SGEnabled(SGRKeyPlayerQueue)) {
+        [button removeFromSuperview];
+        if (sg_localQueue == button) sg_localQueue = nil;
+        return nil;
+    }
+    if (!button) {
+        button = [SGRGlyphButton buttonWithSymbol:kQueueSymbol pointSize:footerSymbolSize(host) title:SGL(@"Queue")];
+        button.accessibilityIdentifier = @"Covi.Player.Queue";
+        button.onTap = ^{ SGRPlayerToggleQueue(); };
+        button.bounds = CGRectMake(0, 0, 34, 34);
+        button.layer.cornerRadius = 17;
+        objc_setAssociatedObject(host, &key, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (button.superview != host) [host addSubview:button];
+    button.center = center;
+    button.hidden = !SGRPlayerQueueOpen() && !SGRPlayerQueueFits();
+    sg_localQueue = button;
+    return button;
+}
+
 static void followQueue(BOOL animated) {
+    SGRGlyphButton *button = sg_localQueue;
+    if (button) {
+        BOOL selected = SGRPlayerQueueOpen();
+        button.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+        button.backgroundColor = selected ? [UIColor colorWithWhite:1 alpha:SGRIncreaseContrast() ? 1 : 0.62] : nil;
+        button.glyph.tintColor = selected ? [UIColor colorWithWhite:0 alpha:0.8] : SGRSecondary();
+    }
     SGRQueueFront *front = sg_queueFront;
     UIView *queue = front.queue;
     if (!queue) return;
@@ -988,7 +1023,9 @@ static void keepQueueBadge(SPTPlayerState *state) {
 @end
 @implementation SGRQueueBadgeWatcher
 - (void)playerStateDidReport:(SPTPlayerState *)state { keepQueueBadge(state); }
-- (void)playerStateDidChange:(SPTPlayerState *)state {}
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (sg_localQueue) sg_localQueue.hidden = !SGRPlayerQueueOpen() && !SGRPlayerQueueFits();
+}
 @end
 static SGRQueueBadgeWatcher *sg_badgeWatcher;
 
@@ -1033,9 +1070,10 @@ static SGRQueueBadgeWatcher *sg_badgeWatcher;
     SGRGlyphButton *lyrics = SGRPlayerLyricsGlyphIn(host);
     lyrics.bounds = CGRectMake(0, 0, 44, 44);
     lyrics.center = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), rowY);
+    SGRGlyphButton *local = localQueueButton(host, queue, CGPointMake(round(width * (rtl ? kLeading : kTrailing)), rowY));
     SGRPlayerLyricsChanged();
 
-    sg_badgedQueue = queue;
+    sg_badgedQueue = queue ?: local;
     keepQueueBadge(SGPlayerState());
 
     SGRPlayerPlaceDeviceName(host, glyph, width * (kMiddle - kLeading));
@@ -1154,7 +1192,7 @@ static char kGlyphSeenKey;
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    if (SGEnabled(SGRKeyPlayerHideShuffle) || SGEnabled(SGRKeyPlayerHideRepeat)) {
+    if (SGEnabled(SGRKeyPlayerQueue) || SGEnabled(SGRKeyPlayerHideShuffle) || SGEnabled(SGRKeyPlayerHideRepeat)) {
         sg_badgeWatcher = [SGRQueueBadgeWatcher new];
         SGAddPlayerStateObserver(sg_badgeWatcher);
     }

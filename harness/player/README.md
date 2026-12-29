@@ -43,6 +43,7 @@ come late, out of order, or not at all.
   the one logged after `want`. At 21.5 s the lyrics close. Then the progress bar is dragged, which must seek
   once, to where it was let go, and at 22.5 s VoiceOver's escape must take the window away and make the player's
   window the key window again. Each check logs `ok` or `WRONG`; there is no summary line.
+- Set `SIMCTL_CHILD_HARNESS_NO_NATIVE_QUEUE=1` with the `queue` scenario to test the Covi button when Spotify omits its queue control. Leave it unset for the native control and duplicate-button check.
 - `queue` is the queue in the player (`queue.m`), over a made-up player with made-up songs. The queue button must open it
   in the cover's place, with what was queued first at the top and what played above; a song moved, removed, cleared,
   tapped and played on must leave the player's list as it should be, and the lyrics button must swap the two. Then a row is

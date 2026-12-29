@@ -1,14 +1,14 @@
 <p align="center">
-  <a href="docs/covi/player-307.png"><img src="docs/covi/player-307.png" width="30%" alt="Da Se Nađemo Na Pola Puta by Neda Ukraden with the Auto mix badge below the progress bar"></a>
-  &nbsp; <a href="docs/covi/lyrics-305.png"><img src="docs/covi/lyrics-305.png" width="30%" alt="A highlighted line in the full-screen lyrics for Alkohola Litar"></a>
-  &nbsp; <a href="docs/covi/mixing-305.png"><img src="docs/covi/mixing-305.png" width="30%" alt="Smart AutoDJ with the new white accent and dark switch thumb"></a>
+  <a href="docs/covi/player-3010.png"><img src="docs/covi/player-3010.png" width="31%" alt="Billie Eilish playing CHIHIRO with the star, Auto mix badge and queue button"></a>
+  &nbsp; <a href="docs/covi/queue-3010.png"><img src="docs/covi/queue-3010.png" width="31%" alt="The open queue showing i love you, watch, Male Fantasy, WILDFLOWER and THE GREATEST"></a>
+  &nbsp; <a href="docs/covi/autodj-3010.png"><img src="docs/covi/autodj-3010.png" width="31%" alt="Smart AutoDJ planning a 20-second Long Blend from CHIHIRO to i love you"></a>
 </p>
 
 <p align="center">
-  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.9 beta &nbsp; · &nbsp; iPhone + Apple Watch</strong>
+  <strong>Spotify 9.2.4 &nbsp; · &nbsp; Vitrine Beta 30 &nbsp; · &nbsp; Covi 30.10 beta &nbsp; · &nbsp; iPhone + Apple Watch</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9"><strong>Download the unsigned 30.9 IPA</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.10"><strong>Download the unsigned 30.10 IPA</strong></a> &nbsp; · &nbsp;
   <a href="#inside-the-app">Screenshots</a> &nbsp; · &nbsp;
   <a href="#all-22-autodj-transitions">22 transitions</a> &nbsp; · &nbsp;
   <a href="https://github.com/COViiii/Spotify-AutoDJ-924/issues/new/choose">Feedback &amp; collaboration</a>
@@ -16,15 +16,17 @@
 
 # Covi Spotify
 
-I wanted **Spotify with an Apple Music–style player**. I love opening the lyrics and watching the words light up over the colors of the album cover, then pulling up the queue without leaving the player.
+I made **Covi Spotify** for iPhone because I wanted an Apple Music–style player and AutoMix with my Spotify playlists. I built my own **Smart AutoDJ** with [22 transition styles](#all-22-autodj-transitions), reworked the player and settings, and kept the R27 Apple Watch companion.
 
-Covi Spotify is basically [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30) with the things I added to make it a little better for the way I listen. Vitrine deserves the credit for the glass interface, lyrics, ad blocking and a lot of the customization below. **Smart AutoDJ is my favorite addition.** I also changed the mod menu, added controls for individual mixes, added AirPlay timing controls, and kept the R27 Apple Watch package.
+Covi is based on [Vitrine Beta 30](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.30). The Vitrine team deserves credit for the glass interface, synced lyrics, ad blocking and much of the customization.
+
+**New in 30.10** · [Watch the player, queue and AutoDJ](docs/covi/Covi-30.10-Player.mp4). Tap the three lines at the bottom right to see what’s next, even when Spotify leaves out its own queue button. Tap again to return to the cover. The save button defaults to a star unless you already chose another look in Appearance.
 
 **30.9 beta** · [Watch the tab bar open mid-scroll](docs/covi/Covi-30.9-scroll.mp4). Drag down slightly to bring the tabs back, even if the list is still moving or you’ve just reached the bottom. You can change direction without lifting your finger. Swiping sideways through albums leaves the tabs alone.
 
 **30.8** · The [mini player and tabs](docs/covi/search-308.png) use lighter glass and larger controls. Scroll down to [collapse the bar](docs/covi/collapsed-308.png), then drag back a little to [reopen it mid-list](docs/covi/expanded-308.png). You can still turn on Compact mini player. The top search result now separates the song title and artist from the duration.
 
-**AutoDJ** · Hold [**Auto mix**](docs/covi/AutoDJ-30.7.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
+**AutoDJ** · Hold [**Auto mix**](docs/covi/autodj-3010.png) to see the style and planned length, where the transition begins in the first song and where it ends in the next. The panel shows the incoming cue separately. The timestamps refer to each song’s own clock. The last mix lists the observed overlap separately from the plan.
 
 Open [More (⋯)](docs/covi/menu-308.png) in the player and look for the circled **×** next to **Not this song**. It appears when Spotify or Vitrine DJ offers that action. You can also share a track manually from this menu. Taking a screenshot leaves the player open. A tap on the cover no longer opens the full-screen artwork viewer.
 
@@ -38,17 +40,12 @@ Open [More (⋯)](docs/covi/menu-308.png) in the player and look for the circled
 
 ## Inside the app
 
-[Watch 11 seconds of the player and synced lyrics](docs/covi/Covi-Player-30.5.mp4) · [First song](docs/covi/player-305.png) · [Autoplay recommendation](docs/covi/next-305.png)
+I captured these screens in **30.10** on a signed-in iPhone simulator using Spotify Free. The playlist is **This Is Billie Eilish**. The player shows **CHIHIRO**, the queue starts with **i love you**, and AutoDJ has a 20-second Long Blend planned. The [silent video](docs/covi/Covi-30.10-Player.mp4) shows the controls. The badge indicates a planned mix and does not confirm audible overlap.
 
-These screenshots come from Covi running on a signed-in iPhone simulator. The featured player and mix panel are from 30.7. Lyrics and settings are from 30.5. On the Free test account, **Drugovi Budale** finished and Spotify started **Alkohola Litar** by itself. This pair used ordinary Autoplay. The first image shows **Da Se Nađemo Na Pola Puta** on a separate playlist. **Auto mix** means a transition was prepared. Only the audio check confirms two songs played together. The videos are silent.
+<details>
+<summary>Earlier demos and settings</summary>
 
-<p align="center">
-  <a href="docs/covi/menu-305.png"><img src="docs/covi/menu-305.png" width="30%" alt="Covi Spotify settings with Smart AutoDJ, karaoke and Stage"></a>
-  &nbsp; <a href="docs/covi/next-305.png"><img src="docs/covi/next-305.png" width="30%" alt="Alkohola Litar starting as Spotify’s next recommendation"></a>
-  &nbsp; <a href="docs/covi/controls-305.png"><img src="docs/covi/controls-305.png" width="30%" alt="AutoDJ advanced settings and feedback"></a>
-</p>
-
-[Watch Marakana change to Sledeca in 30.6](docs/covi/Covi-Handoff-30.6.mp4) · [Nije svejedno](docs/covi/before-306.png) · [Marakana](docs/covi/after-306.png) · [Sledeca](docs/covi/next-306.png)
+[Player and synced lyrics in 30.5](docs/covi/Covi-Player-30.5.mp4) · [Autoplay recommendation](docs/covi/next-305.png) · [Track handoff in 30.6](docs/covi/Covi-Handoff-30.6.mp4)
 
 The older settings screens below are from the 30.1 release. Tap any image to see it at full resolution.
 
@@ -57,6 +54,8 @@ The older settings screens below are from the 30.1 release. Tap any image to see
   &nbsp; <a href="docs/covi/privacy.png"><img src="docs/covi/privacy.png" width="30%" alt="Hide ads, hide Premium offers, telemetry and link cleaning switches"></a>
   &nbsp; <a href="docs/covi/lock-screen.png"><img src="docs/covi/lock-screen.png" width="30%" alt="Lock screen lyrics, translations and Save with the star"></a>
 </p>
+
+</details>
 
 ### Make it yours
 
@@ -158,15 +157,15 @@ I built this for the moment when the next bassline comes in and you realize the 
 
 ## Install the beta
 
-Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.9), [verify the checksum](docs/covi/BUILD.md#check-the-download), then sign with your own profile. Keep the nested apps and extensions for Watch support. Open the profile drawer and choose **Covi Spotify**. For the Apple Music–style layout, turn on **Redesigned UI** and reopen the app.
+Download the [unsigned IPA and SHA256SUMS](https://github.com/COViiii/Spotify-AutoDJ-924/releases/tag/v1.0.0-beta.30.10), [verify the checksum](docs/covi/BUILD.md#check-the-download), then sign with your own profile. Keep the nested apps and extensions for Watch support. Open the profile drawer and choose **Covi Spotify**. For the Apple Music–style layout, turn on **Redesigned UI** and reopen the app.
 
 The package targets iOS 16.1 or later. Live Activities need iOS 17. The glass redesign is built for iOS 26 and later. Some new controls use English in other languages.
 
-**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.9. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
+**Beta notes** · Editing the queue can interrupt a mix. On a Premium iPhone running the 30.4 test build, the audio engine confirmed two sources playing together. Live mixing on Free, the new artwork handoff on a physical iPhone, AirPlay and Watch login still need device checks on 30.10. Removing bundled certificate files may affect BMW integration. [Build and test notes](docs/covi/BUILD.md) cover the simulator tests and remaining static-analysis warnings.
 
 ## Should I keep developing Covi?
 
-What would make you keep using Covi? If you went back to another player, what made you switch? I’m especially interested in battery use during playback and how transitions sound on your usual playlists. [Tell me what you tried](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=app.yml). For AutoDJ, [send two tracks in order](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=transition.yml) and the moment you noticed the switch. A great mix helps as much as an awkward one.
+What would make you keep using Covi? If you went back to another player, what made you switch? I’m especially interested in battery use during playback and how transitions sound on your usual playlists. [Tell me what you tried](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=app.yml). [Share feedback on AutoDJ](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=transition.yml).
 
 Want to build something together? [Get in touch](https://github.com/COViiii/Spotify-AutoDJ-924/issues/new?template=collaboration.yml). I’d love to work with listeners, DJs, designers and iOS developers.
 
